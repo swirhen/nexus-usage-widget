@@ -63,7 +63,6 @@ internal sealed class WidgetController : IDisposable
     private readonly WinForms.ToolStripMenuItem _trayExitItem;
     private Drawing.Icon _trayIcon;
     private Drawing.Icon? _taskbarIcon;
-    private readonly Drawing.Icon _staticTaskbarIcon;
     private readonly bool _startOpen;
 
     private IntPtr _widgetHwnd;
@@ -77,12 +76,10 @@ internal sealed class WidgetController : IDisposable
     private bool _hoverCardShown;
     private uint _hoverCardDpi;
     private NativeMethods.Rect? _hoverButtonRect;
-    private volatile bool _dormant;
     private bool _handlingTaskbarClick;
     private bool _suppressTaskbarActivation;
     private bool _trayPromotionDone;
     private DateTime _lastTaskbarActivationUtc = DateTime.MinValue;
-    private DateTime _suppressWakeUntilUtc = DateTime.MinValue;
     private int _lastX = int.MinValue;
     private int _lastY = int.MinValue;
     private int _lastSize = int.MinValue;
@@ -115,13 +112,11 @@ internal sealed class WidgetController : IDisposable
             Top = -32000,
         };
         _taskbarHost = new TaskbarHostWindow();
-        _taskbarHost.CloseRequested += EnterDormantModeFromTaskbarClose;
-        _staticTaskbarIcon = LoadStaticTaskbarIcon();
+        _taskbarHost.CloseRequested += ExitApplicationFromTaskbarClose;
         _taskbarHost.Activated += (_, _) =>
         {
             var now = DateTime.UtcNow;
             if (_disposed || _handlingTaskbarClick || _suppressTaskbarActivation ||
-                now < _suppressWakeUntilUtc ||
                 now - _lastTaskbarActivationUtc < TimeSpan.FromSeconds(3))
             {
                 return;
@@ -135,23 +130,8 @@ internal sealed class WidgetController : IDisposable
                     {
                         await Task.Delay(120);
                         if (_disposed) return;
-                        if (_dormant)
-                        {
-                            if (DateTime.UtcNow < _suppressWakeUntilUtc)
-                            {
-                                Log.Write("ignored taskbar activation after close window");
-                                return;
-                            }
-                            Log.Write("taskbar button clicked (wake)");
-                            WakeFromDormant();
-                            BringCodexToForeground();
-                        }
-                        else
-                        {
-                            Log.Write("taskbar button clicked");
-                            BringCodexToForeground();
-                            ToggleOpen();
-                        }
+                        Log.Write("taskbar button left-click ignored");
+                        BringCodexToForeground();
                         await Task.Delay(120);
                         if (!_disposed)
                         {
@@ -211,7 +191,7 @@ internal sealed class WidgetController : IDisposable
         }
         _nativeHoverSuppressor = new NativeHoverSuppressor(
             explorerProcessId,
-            () => _hoverCardShown && !_dormant && !_disposed,
+            () => _hoverCardShown && !_disposed,
             () => _hoverButtonRect);
     }
 
@@ -283,47 +263,31 @@ internal sealed class WidgetController : IDisposable
                 // Thread-pool threads can retain a different DPI context from the UI thread.
                 // UIA bounds and cursor coordinates must be physical pixels on every monitor.
                 NativeMethods.SetThreadDpiAwarenessContext(new IntPtr(-4));
-                if (!_dormant && !_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
+                if (!_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
 
-                if (_dormant)
+                UpdateTaskbarHoverCard();
+
+                if (_isOpen)
                 {
-                    if (_widgetShown || _hoverCardShown)
+                    var now = DateTimeOffset.UtcNow;
+                    if (_lastFetchAt == DateTimeOffset.MinValue || now - _lastFetchAt >= RefreshInterval)
                     {
-                        _app.Dispatcher.Invoke(
-                            () =>
-                            {
-                                HideWidget();
-                                HideHoverCard();
-                            },
-                            DispatcherPriority.Normal);
+                        _ = RefreshAsync();
                     }
-                }
-                else
-                {
-                    UpdateTaskbarHoverCard();
 
-                    if (_isOpen)
+                    var anchor = FindCodexComposerAnchor();
+                    if (anchor is not null)
                     {
-                        var now = DateTimeOffset.UtcNow;
-                        if (_lastFetchAt == DateTimeOffset.MinValue || now - _lastFetchAt >= RefreshInterval)
-                        {
-                            _ = RefreshAsync();
-                        }
-
-                        var anchor = FindCodexComposerAnchor();
-                        if (anchor is not null)
-                        {
-                            _app.Dispatcher.Invoke(() => ShowWidgetAt(anchor), DispatcherPriority.Normal);
-                        }
-                        else
-                        {
-                            _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
-                        }
+                        _app.Dispatcher.Invoke(() => ShowWidgetAt(anchor), DispatcherPriority.Normal);
                     }
-                    else if (_widgetShown)
+                    else
                     {
                         _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
                     }
+                }
+                else if (_widgetShown)
+                {
+                    _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
                 }
             }
             catch (OperationCanceledException)
@@ -378,7 +342,7 @@ internal sealed class WidgetController : IDisposable
 
     private void UpdateTaskbarHoverCard()
     {
-        if (_dormant || _disposed)
+        if (_disposed)
         {
             if (_hoverCardShown) _app.Dispatcher.Invoke(HideHoverCard);
             return;
@@ -482,7 +446,7 @@ internal sealed class WidgetController : IDisposable
 
     private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)
     {
-        if (_disposed || _dormant) return;
+        if (_disposed) return;
         _nativeHoverSuppressor.ObserveButtons();
         _hoverButtonRect = buttonRect;
         var dpiChanged = _hoverCardDpi != dpi;
@@ -559,42 +523,6 @@ internal sealed class WidgetController : IDisposable
         _nativeHoverSuppressor.ReleaseSuppressed();
     }
 
-    private void EnterDormantMode()
-    {
-        if (_disposed || _dormant) return;
-        _dormant = true;
-        _isOpen = false;
-        _isCardOpen = false;
-        HideWidget();
-        HideHoverCard();
-        _tray.Visible = false;
-        _taskbarHost.SetIcon(_staticTaskbarIcon);
-        Log.Write("entered dormant mode");
-    }
-
-    private void EnterDormantModeFromTaskbarClose()
-    {
-        var now = DateTime.UtcNow;
-        _suppressWakeUntilUtc = now.AddMilliseconds(900);
-        _lastTaskbarActivationUtc = now;
-        Log.Write("taskbar close window requested");
-        EnterDormantMode();
-    }
-
-    private void WakeFromDormant()
-    {
-        if (!_dormant) return;
-        _dormant = false;
-        _tray.Visible = true;
-        _isOpen = true;
-        _isCardOpen = false;
-        _lastFetchAt = DateTimeOffset.MinValue;
-        if (_lastError is not null) UpdateStatusIcons(null, true);
-        else UpdateStatusIcons(_lastUsage?.MonthlyUsedPercent, false);
-        Log.Write("woke from dormant");
-        _ = RefreshAsync();
-    }
-
     private static Drawing.Icon LoadStaticTaskbarIcon()
     {
         var assembly = typeof(WidgetController).Assembly;
@@ -654,7 +582,7 @@ internal sealed class WidgetController : IDisposable
 
     private void ShowWidgetAt(Anchor anchor)
     {
-        if (_disposed || _dormant) return;
+        if (_disposed) return;
         if (!_widgetShown)
         {
             _widget.Show();
@@ -906,8 +834,15 @@ internal sealed class WidgetController : IDisposable
         return true;
     }
 
+    private void ExitApplicationFromTaskbarClose()
+    {
+        Log.Write("taskbar close window requested; exiting");
+        ExitApplication();
+    }
+
     private void ExitApplication()
     {
+        Log.Write("exiting application");
         _isOpen = false;
         _taskbarHost.AllowClose = true;
         _tray.Visible = false;
@@ -1043,7 +978,6 @@ internal sealed class WidgetController : IDisposable
         _nativeHoverSuppressor.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();
-        _staticTaskbarIcon.Dispose();
         _taskbarHost.AllowClose = true;
         _taskbarHost.Close();
         _widget.Close();
