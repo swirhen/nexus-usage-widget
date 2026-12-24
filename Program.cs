@@ -64,6 +64,7 @@ internal sealed class WidgetController : IDisposable
     private bool _detailCardShown;
     private bool _isCardOpen;
     private bool _handlingTaskbarClick;
+    private DateTime _lastTaskbarActivationUtc = DateTime.MinValue;
     private int _lastX = int.MinValue;
     private int _lastY = int.MinValue;
     private int _lastSize = int.MinValue;
@@ -93,7 +94,13 @@ internal sealed class WidgetController : IDisposable
         _taskbarHost = new TaskbarHostWindow();
         _taskbarHost.Activated += (_, _) =>
         {
-            if (_disposed || _handlingTaskbarClick) return;
+            var now = DateTime.UtcNow;
+            if (_disposed || _handlingTaskbarClick ||
+                now - _lastTaskbarActivationUtc < TimeSpan.FromSeconds(3))
+            {
+                return;
+            }
+            _lastTaskbarActivationUtc = now;
             _handlingTaskbarClick = true;
             _app.Dispatcher.BeginInvoke(
                 new Action(async () =>
