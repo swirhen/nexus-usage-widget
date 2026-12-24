@@ -52,6 +52,7 @@ internal sealed class WidgetController : IDisposable
     private readonly DetailCardWindow _detailCard;
     private readonly DetailCardWindow _hoverCard;
     private readonly TaskbarHostWindow _taskbarHost;
+    private readonly NativeHoverSuppressor _nativeHoverSuppressor;
     private readonly UsageService _usageService = new();
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -75,6 +76,7 @@ internal sealed class WidgetController : IDisposable
     private bool _isCardOpen;
     private bool _hoverCardShown;
     private uint _hoverCardDpi;
+    private NativeMethods.Rect? _hoverButtonRect;
     private volatile bool _dormant;
     private bool _handlingTaskbarClick;
     private bool _suppressTaskbarActivation;
@@ -193,6 +195,17 @@ internal sealed class WidgetController : IDisposable
                 ToggleOpen();
             }
         };
+
+        var taskbar = NativeMethods.FindWindow("Shell_TrayWnd", null);
+        uint explorerProcessId = 0;
+        if (taskbar != IntPtr.Zero)
+        {
+            NativeMethods.GetWindowThreadProcessId(taskbar, out explorerProcessId);
+        }
+        _nativeHoverSuppressor = new NativeHoverSuppressor(
+            explorerProcessId,
+            () => _hoverCardShown && !_dormant && !_disposed,
+            () => _hoverButtonRect);
     }
 
     public void Start()
@@ -463,6 +476,8 @@ internal sealed class WidgetController : IDisposable
     private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)
     {
         if (_disposed || _dormant) return;
+        _nativeHoverSuppressor.ObserveButtons();
+        _hoverButtonRect = buttonRect;
         var dpiChanged = _hoverCardDpi != dpi;
         _hoverCardDpi = dpi;
         var scale = dpi / 96.0;
@@ -516,6 +531,7 @@ internal sealed class WidgetController : IDisposable
             NativeMethods.GetWindowRect(_hoverCardHwnd, out actual);
         }
 
+        _nativeHoverSuppressor.Sweep();
         if (!dpiChanged) return;
         var wpf = System.Windows.Media.VisualTreeHelper.GetDpi(_hoverCard);
         Log.Write(
@@ -532,6 +548,7 @@ internal sealed class WidgetController : IDisposable
         if (!_hoverCardShown) return;
         _hoverCard.Hide();
         _hoverCardShown = false;
+        _hoverButtonRect = null;
     }
 
     private void EnterDormantMode()
@@ -1006,6 +1023,7 @@ internal sealed class WidgetController : IDisposable
         _tray.Visible = false;
         _tray.Dispose();
         _trayMenu.Dispose();
+        _nativeHoverSuppressor.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();
         _staticTaskbarIcon.Dispose();
