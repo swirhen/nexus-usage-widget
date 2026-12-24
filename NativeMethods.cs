@@ -7,20 +7,12 @@ namespace NexusUsageWidget;
 internal static class NativeMethods
 {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-    public delegate void WinEventDelegate(
-        IntPtr hWinEventHook,
-        uint eventType,
-        IntPtr hwnd,
-        int idObject,
-        int idChild,
-        uint dwEventThread,
-        uint dwmsEventTime);
-    public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     public static readonly IntPtr HwndTopmost = new(-1);
 
     public const uint SwpNoSize = 0x0001;
     public const uint SwpNoMove = 0x0002;
+    public const uint SwpNoZOrder = 0x0004;
     public const uint SwpNoActivate = 0x0010;
     public const uint SwpShowWindow = 0x0040;
 
@@ -32,14 +24,7 @@ internal static class NativeMethods
     public const int SwShowNoActivate = 4;
     public const int SwRestore = 9;
 
-    public const uint EventObjectShow = 0x8002;
-    public const uint WinEventOutOfContext = 0x0000;
-    public const int WhMouseLl = 14;
-    public const int WmLeftButtonDown = 0x0201;
-    public const int WmRightButtonDown = 0x0204;
-    public const int WmMiddleButtonDown = 0x0207;
-    public const int WmXButtonDown = 0x020B;
-
+    public const uint GwHwndPrev = 3;
     public const uint GaRoot = 2;
     public const uint WmSetIcon = 0x0080;
     public const int IconSmall = 0;
@@ -71,46 +56,41 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetCursorPos(out Point point);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string? className, string? windowName);
-
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
 
     [DllImport("user32.dll")]
-    public static extern IntPtr SetWinEventHook(
-        uint eventMin,
-        uint eventMax,
-        IntPtr hmodWinEventProc,
-        WinEventDelegate callback,
-        uint idProcess,
-        uint idThread,
-        uint dwFlags);
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
 
     [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+    public static extern IntPtr WindowFromPoint(Point point);
 
     [DllImport("user32.dll")]
-    public static extern short GetAsyncKeyState(int vKey);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern IntPtr SetWindowsHookEx(
-        int idHook,
-        LowLevelMouseProc callback,
-        IntPtr hmod,
-        uint threadId);
+    private static extern int GetSystemMetrics(int index);
 
     [DllImport("user32.dll")]
-    public static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
+    private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool UnhookWindowsHookEx(IntPtr hook);
+    // 現在のカーソル位置でマウスボタンの操作を送る。
+    public static void SendMouseButton(bool rightButton, bool down)
+    {
+        const int smSwapButton = 23;
+        const uint leftDown = 0x0002;
+        const uint rightDown = 0x0008;
+        // 送る値は物理ボタンなので、左右を入れ替える設定なら逆にする。
+        var physicalRight = rightButton != (GetSystemMetrics(smSwapButton) != 0);
+        var flag = physicalRight ? rightDown : leftDown;
+        // 離す操作の値は、押す操作の 2 倍になっている。
+        mouse_event(down ? flag : flag << 1, 0, 0, 0, UIntPtr.Zero);
+    }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr GetModuleHandle(string? moduleName);
+    // カーソルを動かさずに、マウス移動の通知だけを起こす。
+    public static void SendMouseNudge()
+    {
+        const uint move = 0x0001;
+        mouse_event(move, 0, 0, 0, UIntPtr.Zero);
+    }
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
@@ -170,9 +150,6 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
 
     [DllImport("user32.dll")]
     public static extern IntPtr SendMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);

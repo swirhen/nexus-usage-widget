@@ -13,7 +13,7 @@ An unofficial Windows desktop companion that shows the Fireworks Nexus monthly p
 - Left-click the circular widget to toggle a detailed card with the usage bar, remaining percentage, reset time, billing period, and fetch time.
 - Right-click the circular widget to refresh immediately.
 - Renders a live circular graph on the taskbar app button and uses the static app icon in the notification area.
-- Refreshes usage every 15 seconds and updates the widget, detail card, and taskbar icon together. The tray icon stays static.
+- Refreshes usage every 60 seconds and updates the widget, detail card, and taskbar icon together. The tray icon stays static.
 - Uses colors sampled from the Nexus dark-mode UI.
 
 ![Detail card](docs/images/detail-card.png)
@@ -113,11 +113,11 @@ The executable embeds the Fireworks logo as its application icon, so the pinned 
 - Hovering over the taskbar app button shows the detail card above the icon.
 - Hover detection works on every monitor's taskbar, and the card is positioned on the same monitor as the hovered button.
 - The detail card uses the target monitor's DPI: 546×525 physical pixels at 168 DPI and 390×375 at 120 DPI.
-- The taskbar host uses DWM iconic-thumbnail handling and hides the Explorer XAML/Composition windows that Windows 11 shows for the native taskbar preview. Re-shows are suppressed while the card is visible, and the windows are hidden again when hovering ends or a mouse button is pressed. This only runs while the cursor is over the Nexus button and no mouse button is down.
+- The native taskbar preview would overlap the detail card, so the app prevents it from appearing: a transparent window covers the taskbar button and Explorer never sees the hover. Right-clicks and drags are passed through to the button underneath.
 - Choosing Close window from the taskbar button exits the resident process. End task from the same menu and Exit from the tray icon's right-click menu also terminate it.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
-- Native hover suppression targets the XAML window used by Windows 11 Explorer. It may need adjustment if a Windows update changes that implementation.
+- Preview suppression depends on the taskbar button position reported by UI Automation. It may need adjustment if a Windows update changes the taskbar structure.
 
 ## Colors
 
