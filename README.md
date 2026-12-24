@@ -77,6 +77,7 @@ To start automatically at sign-in, create a shortcut to `NexusUsageWidget.exe` i
 
 - The notification-area icon is registered with Windows and updates with the usage percentage.
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
+- Closing the taskbar button from its context menu is ignored while the app is running so the resident host is not lost. To exit the app, middle-click the tray icon.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
 

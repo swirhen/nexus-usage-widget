@@ -547,6 +547,7 @@ internal sealed class WidgetController : IDisposable
     private void ExitApplication()
     {
         _isOpen = false;
+        _taskbarHost.AllowClose = true;
         _tray.Visible = false;
         _cancellation.Cancel();
         _app.Shutdown();
@@ -684,6 +685,7 @@ internal sealed class WidgetController : IDisposable
         _tray.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();
+        _taskbarHost.AllowClose = true;
         _taskbarHost.Close();
         _widget.Close();
         _detailCard.Close();

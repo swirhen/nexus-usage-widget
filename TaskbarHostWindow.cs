@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Interop;
 using Brushes = System.Windows.Media.Brushes;
@@ -8,6 +9,8 @@ namespace NexusUsageWidget;
 internal sealed class TaskbarHostWindow : Window
 {
     private IntPtr _handle;
+
+    public bool AllowClose { get; set; }
 
     public TaskbarHostWindow()
     {
@@ -41,5 +44,15 @@ internal sealed class TaskbarHostWindow : Window
             NativeMethods.WmSetIcon,
             new IntPtr(NativeMethods.IconSmall),
             icon.Handle);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!AllowClose)
+        {
+            e.Cancel = true;
+            Log.Write("taskbar host close cancelled");
+        }
+        base.OnClosing(e);
     }
 }
