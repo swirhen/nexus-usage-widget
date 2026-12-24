@@ -85,9 +85,6 @@ internal sealed class WidgetController : IDisposable
     private int _hoverLastY = int.MinValue;
     private int _hoverLastWidth = int.MinValue;
     private int _hoverLastHeight = int.MinValue;
-    private NativeMethods.Rect? _taskbarButtonRect;
-    private uint _taskbarButtonDpi = 96;
-    private DateTime _lastTaskbarButtonLookupUtc = DateTime.MinValue;
     private UsageData? _lastUsage;
     private string? _lastError;
     private DateTimeOffset _lastFetchAt = DateTimeOffset.MinValue;
@@ -356,36 +353,16 @@ internal sealed class WidgetController : IDisposable
         }
 
         if (!NativeMethods.GetCursorPos(out var cursor)) return;
-        var screen = WinForms.Screen.PrimaryScreen;
-        if (screen is null) return;
+        var screen = WinForms.Screen.FromPoint(new Drawing.Point(cursor.X, cursor.Y));
         var bounds = screen.Bounds;
-        var now = DateTime.UtcNow;
 
-        if (_taskbarButtonRect is not null &&
-            now - _lastTaskbarButtonLookupUtc > TimeSpan.FromSeconds(1) &&
-            cursor.Y < bounds.Bottom - 180)
-        {
-            _taskbarButtonRect = null;
-        }
-
-        if ((_taskbarButtonRect is null && cursor.Y >= bounds.Bottom - 180) ||
-            (_taskbarButtonRect is not null &&
-             now - _lastTaskbarButtonLookupUtc > TimeSpan.FromSeconds(1)))
-        {
-            var info = FindTaskbarButtonInfo();
-            _taskbarButtonRect = info?.Rect;
-            _taskbarButtonDpi = info?.Dpi ?? 96;
-            _lastTaskbarButtonLookupUtc = now;
-        }
-
-        var rect = _taskbarButtonRect;
-        var overButton = rect is not null &&
-                         cursor.X >= rect.Value.Left && cursor.X <= rect.Value.Right &&
-                         cursor.Y >= rect.Value.Top && cursor.Y <= rect.Value.Bottom;
-        if (overButton)
+        var info = cursor.Y >= bounds.Bottom - 180
+            ? FindTaskbarButtonInfo(cursor)
+            : null;
+        if (info is not null)
         {
             _app.Dispatcher.Invoke(
-                () => ShowHoverCardAt(rect!.Value, _taskbarButtonDpi),
+                () => ShowHoverCardAt(info.Rect, info.Dpi),
                 DispatcherPriority.Normal);
         }
         else if (_hoverCardShown)
@@ -394,45 +371,73 @@ internal sealed class WidgetController : IDisposable
         }
     }
 
-    private static TaskbarButtonInfo? FindTaskbarButtonInfo()
+    private static TaskbarButtonInfo? FindTaskbarButtonInfo(NativeMethods.Point cursor)
     {
         try
         {
-            var tray = NativeMethods.FindWindow("Shell_TrayWnd", null);
-            if (tray == IntPtr.Zero) return null;
-            var root = AutomationElement.FromHandle(tray);
-            var buttons = root.FindAll(
-                TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-            foreach (AutomationElement element in buttons)
+            var taskbars = new List<IntPtr>();
+            NativeMethods.EnumWindows(
+                (hWnd, _) =>
+                {
+                    if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                    var className = new System.Text.StringBuilder(256);
+                    NativeMethods.GetClassName(hWnd, className, className.Capacity);
+                    var name = className.ToString();
+                    if (name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd")
+                    {
+                        taskbars.Add(hWnd);
+                    }
+                    return true;
+                },
+                IntPtr.Zero);
+
+            foreach (var tray in taskbars)
             {
                 try
                 {
-                    var current = element.Current;
-                    var matchesId = current.AutomationId?.Contains(
-                        "swirhen.NexusUsageWidget",
-                        StringComparison.OrdinalIgnoreCase) == true;
-                    var matchesName =
-                        current.Name?.Contains("NexusUsageWidget", StringComparison.OrdinalIgnoreCase) == true ||
-                        current.Name?.Contains("Nexus Usage Widget", StringComparison.OrdinalIgnoreCase) == true;
-                    if (!matchesId && !matchesName) continue;
-                    var bounds = current.BoundingRectangle;
-                    if (bounds.Width < 10 || bounds.Height < 10) continue;
-                    var dpi = NativeMethods.GetDpiForWindow(tray);
-                    if (dpi == 0) dpi = 96;
-                    return new TaskbarButtonInfo(
-                        new NativeMethods.Rect
+                    var root = AutomationElement.FromHandle(tray);
+                    var buttons = root.FindAll(
+                        TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+                    foreach (AutomationElement element in buttons)
+                    {
+                        try
                         {
-                            Left = (int)Math.Round(bounds.X),
-                            Top = (int)Math.Round(bounds.Y),
-                            Right = (int)Math.Round(bounds.Right),
-                            Bottom = (int)Math.Round(bounds.Bottom),
-                        },
-                        dpi);
+                            var current = element.Current;
+                            var matchesId = current.AutomationId?.Contains(
+                                "swirhen.NexusUsageWidget",
+                                StringComparison.OrdinalIgnoreCase) == true;
+                            var matchesName =
+                                current.Name?.Contains("NexusUsageWidget", StringComparison.OrdinalIgnoreCase) == true ||
+                                current.Name?.Contains("Nexus Usage Widget", StringComparison.OrdinalIgnoreCase) == true;
+                            if (!matchesId && !matchesName) continue;
+                            var bounds = current.BoundingRectangle;
+                            if (bounds.Width < 10 || bounds.Height < 10) continue;
+                            var rect = new NativeMethods.Rect
+                            {
+                                Left = (int)Math.Round(bounds.X),
+                                Top = (int)Math.Round(bounds.Y),
+                                Right = (int)Math.Round(bounds.Right),
+                                Bottom = (int)Math.Round(bounds.Bottom),
+                            };
+                            if (cursor.X < rect.Left - 2 || cursor.X > rect.Right + 2 ||
+                                cursor.Y < rect.Top - 2 || cursor.Y > rect.Bottom + 2)
+                            {
+                                continue;
+                            }
+                            var dpi = NativeMethods.GetDpiForWindow(tray);
+                            if (dpi == 0) dpi = 96;
+                            return new TaskbarButtonInfo(rect, dpi);
+                        }
+                        catch
+                        {
+                            // Ignore transient taskbar elements.
+                        }
+                    }
                 }
                 catch
                 {
-                    // Ignore transient taskbar elements.
+                    // Try the next taskbar.
                 }
             }
         }
@@ -452,16 +457,16 @@ internal sealed class WidgetController : IDisposable
         var gap = (int)Math.Round(2 * scale);
         var x = buttonRect.Left + (buttonRect.Width / 2) - (cardWidth / 2);
         var y = buttonRect.Top - cardHeight - gap;
-        var screen = WinForms.Screen.PrimaryScreen;
-        if (screen is not null)
-        {
-            var bounds = screen.Bounds;
-            var minX = bounds.Left;
-            var maxX = bounds.Right - cardWidth;
-            if (x < minX) x = minX;
-            if (x > maxX) x = maxX;
-            if (y < bounds.Top) y = bounds.Top;
-        }
+        var screen = WinForms.Screen.FromPoint(
+            new Drawing.Point(
+                buttonRect.Left + (buttonRect.Width / 2),
+                buttonRect.Top + (buttonRect.Height / 2)));
+        var bounds = screen.Bounds;
+        var minX = bounds.Left;
+        var maxX = bounds.Right - cardWidth;
+        if (x < minX) x = minX;
+        if (x > maxX) x = maxX;
+        if (y < bounds.Top) y = bounds.Top;
 
         if (!_hoverCardShown)
         {

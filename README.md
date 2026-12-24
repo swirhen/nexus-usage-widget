@@ -109,6 +109,8 @@ Windows 11 does not provide a supported way for installers to pin a third-party 
 - On first run the app marks its own Windows 11 notification icon as promoted so it appears on the taskbar instead of staying in the overflow.
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
 - Hovering over the taskbar app button shows the detail card above the icon.
+- Hover detection works on every monitor's taskbar, and the card is positioned on the same monitor as the hovered button.
+- The taskbar host uses DWM iconic-thumbnail handling and an empty title to suppress the native hover preview behind the custom detail card.
 - Choosing Close from the taskbar button context menu ends the visible widget and hides the tray icon, then switches the taskbar button to the static app icon. Click the static taskbar icon to wake the widget and tray icon again. To terminate the resident host completely, middle-click the tray icon.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
