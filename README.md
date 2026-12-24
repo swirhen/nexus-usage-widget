@@ -22,13 +22,18 @@ An unofficial Windows desktop companion that shows the Fireworks Nexus monthly p
 | --- | --- |
 | ![Taskbar app button](docs/images/taskbar-app-icon.png) | ![Tray icon](docs/images/tray-icon.png) |
 
+Hovering the taskbar button shows the detail card above the icon:
+
+![Taskbar hover card](docs/images/taskbar-hover-card.png)
+
 ## Controls
 
 | Target | Left click | Right click | Middle click |
 | --- | --- | --- | --- |
 | Circular widget | Show or hide the detail card | Refresh usage | — |
 | Tray icon | Show or hide the circular widget | Refresh usage | Exit |
-| Taskbar app button | Toggle the circular widget and return focus to Codex | — | — |
+| Taskbar app button | Toggle the circular widget and return focus to Codex | Close hides the widget and tray icon and leaves a static taskbar icon; click it to wake the app | — |
+| Taskbar app button hover | Show the detail card above the icon | — | — |
 
 The circular widget and detail card use `WS_EX_NOACTIVATE`, so clicking them does not take keyboard focus away from Codex.
 
@@ -103,7 +108,8 @@ Windows 11 does not provide a supported way for installers to pin a third-party 
 - The notification-area icon is registered with Windows and updates with the usage percentage.
 - On first run the app marks its own Windows 11 notification icon as promoted so it appears on the taskbar instead of staying in the overflow.
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
-- Closing the taskbar button from its context menu is ignored while the app is running so the resident host is not lost. To exit the app, middle-click the tray icon.
+- Hovering over the taskbar app button shows the detail card above the icon.
+- Choosing Close from the taskbar button context menu ends the visible widget and hides the tray icon, then switches the taskbar button to the static app icon. Click the static taskbar icon to wake the widget and tray icon again. To terminate the resident host completely, middle-click the tray icon.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
 

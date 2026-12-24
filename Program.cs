@@ -39,6 +39,7 @@ internal static class Program
 internal sealed class WidgetController : IDisposable
 {
     private sealed record Anchor(IntPtr CodexHwnd, NativeMethods.Rect EditRect, NativeMethods.Rect WindowRect, uint Dpi);
+    private sealed record TaskbarButtonInfo(NativeMethods.Rect Rect, uint Dpi);
 
     private const double WindowDip = 92;
     private const double MarginDip = 8;
@@ -48,6 +49,7 @@ internal sealed class WidgetController : IDisposable
     private readonly System.Windows.Application _app;
     private readonly WidgetWindow _widget;
     private readonly DetailCardWindow _detailCard;
+    private readonly DetailCardWindow _hoverCard;
     private readonly TaskbarHostWindow _taskbarHost;
     private readonly UsageService _usageService = new();
     private readonly CancellationTokenSource _cancellation = new();
@@ -55,15 +57,19 @@ internal sealed class WidgetController : IDisposable
     private readonly WinForms.NotifyIcon _tray;
     private Drawing.Icon _trayIcon;
     private Drawing.Icon? _taskbarIcon;
+    private readonly Drawing.Icon _staticTaskbarIcon;
     private readonly bool _startOpen;
 
     private IntPtr _widgetHwnd;
     private IntPtr _detailCardHwnd;
+    private IntPtr _hoverCardHwnd;
     private volatile bool _isOpen;
     private volatile bool _disposed;
     private bool _widgetShown;
     private bool _detailCardShown;
     private bool _isCardOpen;
+    private bool _hoverCardShown;
+    private volatile bool _dormant;
     private bool _handlingTaskbarClick;
     private bool _suppressTaskbarActivation;
     private bool _trayPromotionDone;
@@ -75,6 +81,13 @@ internal sealed class WidgetController : IDisposable
     private int _cardLastY = int.MinValue;
     private int _cardLastWidth = int.MinValue;
     private int _cardLastHeight = int.MinValue;
+    private int _hoverLastX = int.MinValue;
+    private int _hoverLastY = int.MinValue;
+    private int _hoverLastWidth = int.MinValue;
+    private int _hoverLastHeight = int.MinValue;
+    private NativeMethods.Rect? _taskbarButtonRect;
+    private uint _taskbarButtonDpi = 96;
+    private DateTime _lastTaskbarButtonLookupUtc = DateTime.MinValue;
     private UsageData? _lastUsage;
     private string? _lastError;
     private DateTimeOffset _lastFetchAt = DateTimeOffset.MinValue;
@@ -94,7 +107,14 @@ internal sealed class WidgetController : IDisposable
             Left = -32000,
             Top = -32000,
         };
+        _hoverCard = new DetailCardWindow
+        {
+            Left = -32000,
+            Top = -32000,
+        };
         _taskbarHost = new TaskbarHostWindow();
+        _taskbarHost.CloseRequested += EnterDormantMode;
+        _staticTaskbarIcon = LoadStaticTaskbarIcon();
         _taskbarHost.Activated += (_, _) =>
         {
             var now = DateTime.UtcNow;
@@ -112,9 +132,18 @@ internal sealed class WidgetController : IDisposable
                     {
                         await Task.Delay(120);
                         if (_disposed) return;
-                        Log.Write("taskbar button clicked");
-                        BringCodexToForeground();
-                        ToggleOpen();
+                        if (_dormant)
+                        {
+                            Log.Write("taskbar button clicked (wake)");
+                            WakeFromDormant();
+                            BringCodexToForeground();
+                        }
+                        else
+                        {
+                            Log.Write("taskbar button clicked");
+                            BringCodexToForeground();
+                            ToggleOpen();
+                        }
                         await Task.Delay(120);
                         if (!_disposed)
                         {
@@ -225,29 +254,47 @@ internal sealed class WidgetController : IDisposable
         {
             try
             {
-                if (!_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
+                if (!_dormant && !_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
 
-                if (_isOpen)
+                if (_dormant)
                 {
-                    var now = DateTimeOffset.UtcNow;
-                    if (_lastFetchAt == DateTimeOffset.MinValue || now - _lastFetchAt >= RefreshInterval)
+                    if (_widgetShown || _hoverCardShown)
                     {
-                        _ = RefreshAsync();
+                        _app.Dispatcher.Invoke(
+                            () =>
+                            {
+                                HideWidget();
+                                HideHoverCard();
+                            },
+                            DispatcherPriority.Normal);
                     }
+                }
+                else
+                {
+                    UpdateTaskbarHoverCard();
 
-                    var anchor = FindCodexComposerAnchor();
-                    if (anchor is not null)
+                    if (_isOpen)
                     {
-                        _app.Dispatcher.Invoke(() => ShowWidgetAt(anchor), DispatcherPriority.Normal);
+                        var now = DateTimeOffset.UtcNow;
+                        if (_lastFetchAt == DateTimeOffset.MinValue || now - _lastFetchAt >= RefreshInterval)
+                        {
+                            _ = RefreshAsync();
+                        }
+
+                        var anchor = FindCodexComposerAnchor();
+                        if (anchor is not null)
+                        {
+                            _app.Dispatcher.Invoke(() => ShowWidgetAt(anchor), DispatcherPriority.Normal);
+                        }
+                        else
+                        {
+                            _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
+                        }
                     }
-                    else
+                    else if (_widgetShown)
                     {
                         _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
                     }
-                }
-                else if (_widgetShown)
-                {
-                    _app.Dispatcher.Invoke(HideWidget, DispatcherPriority.Normal);
                 }
             }
             catch (OperationCanceledException)
@@ -300,6 +347,199 @@ internal sealed class WidgetController : IDisposable
         return false;
     }
 
+    private void UpdateTaskbarHoverCard()
+    {
+        if (_dormant || _disposed)
+        {
+            if (_hoverCardShown) _app.Dispatcher.Invoke(HideHoverCard);
+            return;
+        }
+
+        if (!NativeMethods.GetCursorPos(out var cursor)) return;
+        var screen = WinForms.Screen.PrimaryScreen;
+        if (screen is null) return;
+        var bounds = screen.Bounds;
+        var now = DateTime.UtcNow;
+
+        if (_taskbarButtonRect is not null &&
+            now - _lastTaskbarButtonLookupUtc > TimeSpan.FromSeconds(1) &&
+            cursor.Y < bounds.Bottom - 180)
+        {
+            _taskbarButtonRect = null;
+        }
+
+        if ((_taskbarButtonRect is null && cursor.Y >= bounds.Bottom - 180) ||
+            (_taskbarButtonRect is not null &&
+             now - _lastTaskbarButtonLookupUtc > TimeSpan.FromSeconds(1)))
+        {
+            var info = FindTaskbarButtonInfo();
+            _taskbarButtonRect = info?.Rect;
+            _taskbarButtonDpi = info?.Dpi ?? 96;
+            _lastTaskbarButtonLookupUtc = now;
+        }
+
+        var rect = _taskbarButtonRect;
+        var overButton = rect is not null &&
+                         cursor.X >= rect.Value.Left && cursor.X <= rect.Value.Right &&
+                         cursor.Y >= rect.Value.Top && cursor.Y <= rect.Value.Bottom;
+        if (overButton)
+        {
+            _app.Dispatcher.Invoke(
+                () => ShowHoverCardAt(rect!.Value, _taskbarButtonDpi),
+                DispatcherPriority.Normal);
+        }
+        else if (_hoverCardShown)
+        {
+            _app.Dispatcher.Invoke(HideHoverCard, DispatcherPriority.Normal);
+        }
+    }
+
+    private static TaskbarButtonInfo? FindTaskbarButtonInfo()
+    {
+        try
+        {
+            var tray = NativeMethods.FindWindow("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return null;
+            var root = AutomationElement.FromHandle(tray);
+            var buttons = root.FindAll(
+                TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            foreach (AutomationElement element in buttons)
+            {
+                try
+                {
+                    var current = element.Current;
+                    var matchesId = current.AutomationId?.Contains(
+                        "swirhen.NexusUsageWidget",
+                        StringComparison.OrdinalIgnoreCase) == true;
+                    var matchesName =
+                        current.Name?.Contains("NexusUsageWidget", StringComparison.OrdinalIgnoreCase) == true ||
+                        current.Name?.Contains("Nexus Usage Widget", StringComparison.OrdinalIgnoreCase) == true;
+                    if (!matchesId && !matchesName) continue;
+                    var bounds = current.BoundingRectangle;
+                    if (bounds.Width < 10 || bounds.Height < 10) continue;
+                    var dpi = NativeMethods.GetDpiForWindow(tray);
+                    if (dpi == 0) dpi = 96;
+                    return new TaskbarButtonInfo(
+                        new NativeMethods.Rect
+                        {
+                            Left = (int)Math.Round(bounds.X),
+                            Top = (int)Math.Round(bounds.Y),
+                            Right = (int)Math.Round(bounds.Right),
+                            Bottom = (int)Math.Round(bounds.Bottom),
+                        },
+                        dpi);
+                }
+                catch
+                {
+                    // Ignore transient taskbar elements.
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("taskbar button lookup failed: " + ex.Message);
+        }
+        return null;
+    }
+
+    private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)
+    {
+        if (_disposed || _dormant) return;
+        var scale = dpi / 96.0;
+        var cardWidth = (int)Math.Round(DetailCardWindow.CardWidthDip * scale);
+        var cardHeight = (int)Math.Round(DetailCardWindow.CardHeightDip * scale);
+        var gap = (int)Math.Round(2 * scale);
+        var x = buttonRect.Left + (buttonRect.Width / 2) - (cardWidth / 2);
+        var y = buttonRect.Top - cardHeight - gap;
+        var screen = WinForms.Screen.PrimaryScreen;
+        if (screen is not null)
+        {
+            var bounds = screen.Bounds;
+            var minX = bounds.Left;
+            var maxX = bounds.Right - cardWidth;
+            if (x < minX) x = minX;
+            if (x > maxX) x = maxX;
+            if (y < bounds.Top) y = bounds.Top;
+        }
+
+        if (!_hoverCardShown)
+        {
+            _hoverCard.Show();
+            _hoverCardShown = true;
+            _hoverCardHwnd = new WindowInteropHelper(_hoverCard).Handle;
+            if (_lastError is not null) _hoverCard.SetError(_lastError);
+            else if (_lastUsage is not null) _hoverCard.SetUsage(_lastUsage);
+            else _hoverCard.SetLoading();
+            _hoverLastX = int.MinValue;
+        }
+
+        if (x == _hoverLastX && y == _hoverLastY &&
+            cardWidth == _hoverLastWidth && cardHeight == _hoverLastHeight)
+        {
+            return;
+        }
+
+        NativeMethods.SetWindowPos(
+            _hoverCardHwnd,
+            NativeMethods.HwndTopmost,
+            x,
+            y,
+            cardWidth,
+            cardHeight,
+            NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
+        _hoverLastX = x;
+        _hoverLastY = y;
+        _hoverLastWidth = cardWidth;
+        _hoverLastHeight = cardHeight;
+    }
+
+    private void HideHoverCard()
+    {
+        if (!_hoverCardShown) return;
+        _hoverCard.Hide();
+        _hoverCardShown = false;
+        _hoverLastX = int.MinValue;
+        _hoverLastY = int.MinValue;
+        _hoverLastWidth = int.MinValue;
+        _hoverLastHeight = int.MinValue;
+    }
+
+    private void EnterDormantMode()
+    {
+        if (_disposed || _dormant) return;
+        _dormant = true;
+        _isOpen = false;
+        _isCardOpen = false;
+        HideWidget();
+        HideHoverCard();
+        _tray.Visible = false;
+        _taskbarHost.SetIcon(_staticTaskbarIcon);
+        Log.Write("entered dormant mode");
+    }
+
+    private void WakeFromDormant()
+    {
+        if (!_dormant) return;
+        _dormant = false;
+        _tray.Visible = true;
+        _isOpen = true;
+        _isCardOpen = false;
+        _lastFetchAt = DateTimeOffset.MinValue;
+        if (_lastError is not null) UpdateStatusIcons(null, true);
+        else UpdateStatusIcons(_lastUsage?.MonthlyUsedPercent, false);
+        Log.Write("woke from dormant");
+        _ = RefreshAsync();
+    }
+
+    private static Drawing.Icon LoadStaticTaskbarIcon()
+    {
+        var assembly = typeof(WidgetController).Assembly;
+        using var stream = assembly.GetManifestResourceStream("NexusUsageWidget.Assets.app.ico")
+            ?? throw new InvalidOperationException("アプリアイコンの埋め込みリソースが見つかりません。");
+        return new Drawing.Icon(stream);
+    }
+
     private async Task RefreshAsync()
     {
         if (!_refreshGate.Wait(0)) return;
@@ -309,6 +549,7 @@ internal sealed class WidgetController : IDisposable
             {
                 _app.Dispatcher.Invoke(() => _widget.SetLoading());
                 _app.Dispatcher.Invoke(() => _detailCard.SetLoading());
+                _app.Dispatcher.Invoke(() => _hoverCard.SetLoading());
             }
 
             var data = await _usageService.FetchAsync(_cancellation.Token).ConfigureAwait(false);
@@ -319,6 +560,7 @@ internal sealed class WidgetController : IDisposable
             {
                 _widget.SetUsage(data);
                 _detailCard.SetUsage(data);
+                _hoverCard.SetUsage(data);
                 UpdateStatusIcons(data.MonthlyUsedPercent, false);
                 _tray.Text = "Nexus Usage 月間 " + WidgetWindow.FormatPercent(data.MonthlyUsedPercent) + "%";
             });
@@ -336,6 +578,7 @@ internal sealed class WidgetController : IDisposable
             {
                 _widget.SetError(ex.Message);
                 _detailCard.SetError(ex.Message);
+                _hoverCard.SetError(ex.Message);
                 UpdateStatusIcons(null, true);
                 _tray.Text = "Nexus Usage 取得エラー";
             });
@@ -348,7 +591,7 @@ internal sealed class WidgetController : IDisposable
 
     private void ShowWidgetAt(Anchor anchor)
     {
-        if (_disposed) return;
+        if (_disposed || _dormant) return;
         if (!_widgetShown)
         {
             _widget.Show();
@@ -741,10 +984,12 @@ internal sealed class WidgetController : IDisposable
         _tray.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();
+        _staticTaskbarIcon.Dispose();
         _taskbarHost.AllowClose = true;
         _taskbarHost.Close();
         _widget.Close();
         _detailCard.Close();
+        _hoverCard.Close();
         _cancellation.Dispose();
         _refreshGate.Dispose();
     }

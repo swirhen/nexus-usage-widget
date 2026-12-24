@@ -12,6 +12,7 @@ internal sealed class TaskbarHostWindow : Window
     private IntPtr _handle;
 
     public bool AllowClose { get; set; }
+    public event Action? CloseRequested;
 
     public IntPtr Handle
     {
@@ -67,7 +68,7 @@ internal sealed class TaskbarHostWindow : Window
         if (!AllowClose)
         {
             e.Cancel = true;
-            Log.Write("taskbar host close cancelled");
+            CloseRequested?.Invoke();
         }
         base.OnClosing(e);
     }
