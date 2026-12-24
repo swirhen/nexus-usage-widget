@@ -1,0 +1,111 @@
+# Nexus Usage Widget
+
+English | [日本語](README.ja.md)
+
+An unofficial Windows desktop companion that shows the Fireworks Nexus monthly plan usage as a circular gauge next to the Codex desktop composer.
+
+![Circular usage widget](docs/images/circle-widget.png)
+
+## Features
+
+- Shows a circular monthly-usage gauge beside the Codex desktop input field only while the Codex window is active.
+- Detects the composer with Windows UI Automation and follows window moves and resizes.
+- Left-click the circular widget to toggle a detailed card with the usage bar, remaining percentage, reset time, billing period, and fetch time.
+- Right-click the circular widget to refresh immediately.
+- Renders the same live circular graph on both the taskbar app button and the notification-area tray icon.
+- Refreshes usage every 15 seconds and updates the widget, card, taskbar icon, and tray icon together.
+- Uses colors sampled from the Nexus dark-mode UI.
+
+![Detail card](docs/images/detail-card.png)
+
+| Taskbar app button | Tray icon |
+| --- | --- |
+| ![Taskbar app button](docs/images/taskbar-app-icon.png) | ![Tray icon](docs/images/tray-icon.png) |
+
+## Controls
+
+| Target | Left click | Right click | Middle click |
+| --- | --- | --- | --- |
+| Circular widget | Show or hide the detail card | Refresh usage | — |
+| Tray icon | Show or hide the circular widget | Refresh usage | Exit |
+| Taskbar app button | Toggle the circular widget and return focus to Codex | — | — |
+
+The circular widget and detail card use `WS_EX_NOACTIVATE`, so clicking them does not take keyboard focus away from Codex.
+
+## Requirements
+
+- Windows 11
+- .NET 9 SDK to build, or the .NET 9 Windows Desktop runtime to run the published app
+- [Nexus CLI](https://docs.fireworks.ai/nexus) signed in with `nexus login`
+- Codex desktop app installed from the OpenAI Codex Windows package
+
+## Authentication and API
+
+The widget is read-only and does not store API keys.
+
+- The Fireworks API key is read at runtime from the Windows Credential Manager entry used by Nexus CLI: `fireworks-api-key.FireworksAI`.
+- The account and user resource are read from `~/.nexus/minted-key.json` (`userName`).
+- If that file is unavailable, set `NEXUS_USER_RESOURCE` to `accounts/<account>/users/<user>`.
+- Usage is read from `GET https://api.fireworks.ai/v1/accounts/{account}/users/{user}/nexusPlanUsage`.
+- The widget displays `monthly.usedPercent`, `monthly.startTime`, and `monthly.endTime`. It intentionally does not display the 5-hour or weekly limits.
+
+## Build
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
+  -o dist
+```
+
+The published executable is `dist\NexusUsageWidget.exe`.
+
+## Run
+
+```powershell
+# Start in the tray with the circular widget closed
+.\dist\NexusUsageWidget.exe
+
+# Start with the circular widget open (useful for testing)
+.\dist\NexusUsageWidget.exe --open
+```
+
+To start automatically at sign-in, create a shortcut to `NexusUsageWidget.exe` in:
+
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`
+
+## Taskbar and tray notes
+
+- The notification-area icon is registered with Windows and updates with the usage percentage.
+- The taskbar app button belongs to a small host window named **Nexus Usage**.
+- If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
+- If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
+
+## Colors
+
+The palette was sampled from the Nexus dark-mode page.
+
+| Role | Color |
+| --- | --- |
+| Page background | `#25111A` |
+| Usage card and circular widget | `#421D2F` |
+| Selected item and badge background | `#5E1D45` |
+| Ring and bar track | `#592740` |
+| Normal progress | `#43CF9D` |
+| Primary text | `#F9F7F5` |
+| Secondary text | `#C9C2C2` |
+| Badge text | `#FFC0E7` |
+| Warning | `#FFBA50` |
+| Limit reached | `#FB2D74` |
+
+## Troubleshooting
+
+- Log file: `%LOCALAPPDATA%\NexusUsageWidget\widget.log`
+- Check sign-in and key expiry with `nexus status`.
+- If the widget does not appear, make sure the Codex window is in the foreground and the tray icon has been opened.
+- Composer detection depends on the current Codex desktop UI Automation structure (`ProseMirror` edit control). A future Codex update may require adjusting the detection logic.
+
+## License and disclaimer
+
+MIT License. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+
+This project is unofficial and is not affiliated with or endorsed by Fireworks AI. Fireworks, Nexus, and their logos are trademarks of Fireworks AI.

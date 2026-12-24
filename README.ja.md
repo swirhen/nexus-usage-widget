@@ -1,0 +1,93 @@
+[English](README.md) | 日本語
+
+# Nexus Usage Widget
+
+Fireworks Nexus の月間プラン使用率を、Codex（ChatGPT デスクトップ）の入力欄の右隣に円形ゲージで表示する Windows 常駐ウィジェットです。
+
+## 動作
+
+- タスクトレイの **Nexus Usage** アイコンと、タスクバーの **NexusUsageWidget** アプリボタンには、月間使用率の円形グラフをリアルタイムに描画します。ダークプラムの円にミントの進捗リングと整数％を表示し、使用率が変わるとリングと数字も更新されます。
+- タスクバーのアプリボタンを左クリックすると、円形ウィジェットの表示／非表示を切り替えます。
+- トレイアイコンを左クリックすると、円形ウィジェットを開く／閉じるを切り替えます。
+- トレイアイコンを右クリックすると、その場で使用量を再取得します。
+- トレイアイコンをホイールクリックすると、アプリを終了します。
+- ウィジェットは Codex アプリが最前面のときだけ表示されます。別のアプリに切り替えると自動で隠れ、Codex に戻ると再表示されます。
+- 入力欄は Windows UI Automation で Codex の `ProseMirror` 編集領域を検出し、その右隣に配置します。ウィンドウの移動やサイズ変更にも追従します。
+- 円形ゲージは月間プランの使用率を表示します。数値の下には「月間」という文字ではなく Fireworks のロゴマークを表示します。85% 以上でオレンジ、100% でホットピンクになります。
+- 円形ウィジェットを左クリックすると、詳細カードの表示／非表示を切り替えます。
+- 円形ウィジェットを右クリックすると、即座に使用量を再取得します。
+- 詳細カードには、月間プランの使用率、状態バッジ、棒グラフ、残り、リセット日時、集計期間、取得時刻を表示します。円形ウィジェットの上に右揃えで表示します。
+- 使用量は 15 秒ごとに再取得し、円形ウィジェット、詳細カード、トレイアイコン、タスクバーアイコンを更新します。
+- ホバーすると、残り使用率、リセット日時、取得時刻を表示します。
+- ウィジェットは `WS_EX_NOACTIVATE` の最前面ツールウィンドウです。クリックしても Codex のフォーカスを奪いません。
+- 詳細カードも `WS_EX_NOACTIVATE` の最前面ツールウィンドウで、Codex が非アクティブになると円形ウィジェットと一緒に隠れます。
+
+## 取得元と認証
+
+- `GET https://api.fireworks.ai/v1/accounts/{account}/users/{user}/nexusPlanUsage`
+- API キーは Nexus CLI が保存した Windows 資格情報マネージャーの `fireworks-api-key.FireworksAI` を読みます。キーはアプリ内に保存しません。
+- アカウントとユーザーは `~/.nexus/minted-key.json` の `userName` から読みます。読めない場合は環境変数 `NEXUS_USER_RESOURCE` に `accounts/<account>/users/<user>` 形式で指定します。
+- 現在は月間枠だけを表示します。5時間枠と週間枠は表示しません。
+
+## 配色とロゴ
+
+`https://nexus.fireworks.ai/` のダークモード画面から採取した配色に合わせています。
+
+- ページ背景（ダークワイン）：`#25111A`
+- 使用量カード・円形ウィジェット：`#421D2F`
+- 選択項目・バッジ背景：`#5E1D45`
+- リング・バーのトラック：`#592740`
+- 通常のリング・バー（ミント）：`#43CF9D`
+- 主文字：`#F9F7F5`
+- 副文字：`#C9C2C2`
+- バッジ文字：`#FFC0E7`
+- 警告：`#FFBA50`
+- 上限到達：`#FB2D74`
+
+Fireworks のロゴは次の公式素材を使っています。
+
+- ベクターロゴ：`https://nexus.fireworks.ai/images/fireworks-logos/icon.svg`
+
+円形ウィジェットの使用率の下と、詳細カードのヘッダーにこのロゴマークを使っています。トレイアイコンとタスクバーアイコンのリングと％はアプリが描画します。
+
+## 実行ファイル
+
+`dist\NexusUsageWidget.exe`
+
+ログイン時に自動起動するショートカットを次の場所に作成済みです。
+
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Nexus Usage Widget.lnk`
+
+## 起動と終了
+
+```powershell
+# 常駐開始（タスクトレイに追加。ウィジェットは閉じた状態）
+.\dist\NexusUsageWidget.exe
+
+# テスト用に開いた状態で開始
+.\dist\NexusUsageWidget.exe --open
+```
+
+終了するときは、トレイアイコンをホイールクリックします。
+
+## ビルドと発行
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
+  -o dist
+```
+
+.NET 9 の Windows デスクトップランタイムが必要です。
+
+## ログ
+
+`%LOCALAPPDATA%\NexusUsageWidget\widget.log`
+
+取得エラーや UI Automation の例外だけを記録します。正常時は起動と終了の記録だけです。
+
+## 注意
+
+- 入力欄の検出は ChatGPT（Codex）デスクトップの現在の UI 構造に依存します。アプリの更新で `ProseMirror` の構造が変わった場合は調整が必要です。
+- タスクバーのアイコンは Windows 11 の通知アイコン設定で表示にしています。見当たらない場合は、タスクバーの「^」を開いて **Nexus Usage** を確認してください。
+- タスクバーにピン留めが多いと、実行中アプリのボタンが空き枠に表示されないことがあります。タスクバーに **NexusUsageWidget** のボタンが見えない場合は、ピン留めを1つ外すか、表示された **NexusUsageWidget** をタスクバーにピン留めしてください。
