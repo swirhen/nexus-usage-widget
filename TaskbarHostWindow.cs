@@ -12,6 +12,15 @@ internal sealed class TaskbarHostWindow : Window
 
     public bool AllowClose { get; set; }
 
+    public IntPtr Handle
+    {
+        get
+        {
+            if (_handle == IntPtr.Zero) _handle = new WindowInteropHelper(this).EnsureHandle();
+            return _handle;
+        }
+    }
+
     public TaskbarHostWindow()
     {
         Title = "Nexus Usage";

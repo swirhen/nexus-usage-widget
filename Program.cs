@@ -64,6 +64,7 @@ internal sealed class WidgetController : IDisposable
     private bool _detailCardShown;
     private bool _isCardOpen;
     private bool _handlingTaskbarClick;
+    private bool _suppressTaskbarActivation;
     private DateTime _lastTaskbarActivationUtc = DateTime.MinValue;
     private int _lastX = int.MinValue;
     private int _lastY = int.MinValue;
@@ -95,7 +96,7 @@ internal sealed class WidgetController : IDisposable
         _taskbarHost.Activated += (_, _) =>
         {
             var now = DateTime.UtcNow;
-            if (_disposed || _handlingTaskbarClick ||
+            if (_disposed || _handlingTaskbarClick || _suppressTaskbarActivation ||
                 now - _lastTaskbarActivationUtc < TimeSpan.FromSeconds(3))
             {
                 return;
@@ -166,17 +167,32 @@ internal sealed class WidgetController : IDisposable
         Log.Write("started; hwnd=" + _widgetHwnd + " open=" + _startOpen);
         _ = Task.Run(() => RunLoopAsync(_cancellation.Token));
 
-        if (_startOpen)
-        {
-            _app.Dispatcher.BeginInvoke(
-                new Action(() =>
+        _app.Dispatcher.BeginInvoke(
+            new Action(async () =>
+            {
+                _suppressTaskbarActivation = true;
+                try
                 {
-                    _isOpen = true;
+                    await Task.Delay(250);
+                    if (_disposed) return;
+                    NativeMethods.SwitchToThisWindow(_taskbarHost.Handle, true);
+                    NativeMethods.SetForegroundWindow(_taskbarHost.Handle);
+                    await Task.Delay(450);
+                    if (_startOpen)
+                    {
+                        _isOpen = true;
+                        _ = RefreshAsync();
+                    }
                     BringCodexToForeground();
-                    _ = RefreshAsync();
-                }),
-                DispatcherPriority.ApplicationIdle);
-        }
+                    await Task.Delay(250);
+                    if (!_disposed) BringCodexToForeground();
+                }
+                finally
+                {
+                    _suppressTaskbarActivation = false;
+                }
+            }),
+            DispatcherPriority.ApplicationIdle);
     }
 
     private void ToggleOpen()
