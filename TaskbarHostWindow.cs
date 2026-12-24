@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 using Brushes = System.Windows.Media.Brushes;
 using Drawing = System.Drawing;
 
@@ -43,6 +44,12 @@ internal sealed class TaskbarHostWindow : Window
     public void SetIcon(Drawing.Icon icon)
     {
         if (_handle == IntPtr.Zero) _handle = new WindowInteropHelper(this).EnsureHandle();
+        var source = Imaging.CreateBitmapSourceFromHIcon(
+            icon.Handle,
+            Int32Rect.Empty,
+            BitmapSizeOptions.FromEmptyOptions());
+        source.Freeze();
+        Icon = source;
         NativeMethods.SendMessage(
             _handle,
             NativeMethods.WmSetIcon,

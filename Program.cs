@@ -161,9 +161,9 @@ internal sealed class WidgetController : IDisposable
     public void Start()
     {
         _widgetHwnd = new WindowInteropHelper(_widget).EnsureHandle();
-        _taskbarHost.Show();
         _taskbarIcon = CreateRingIcon(48, null, false);
         _taskbarHost.SetIcon(_taskbarIcon);
+        _taskbarHost.Show();
         Log.Write("started; hwnd=" + _widgetHwnd + " open=" + _startOpen);
         _ = Task.Run(() => RunLoopAsync(_cancellation.Token));
 
