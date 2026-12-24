@@ -82,6 +82,7 @@ internal sealed class WidgetController : IDisposable
     private bool _suppressTaskbarActivation;
     private bool _trayPromotionDone;
     private DateTime _lastTaskbarActivationUtc = DateTime.MinValue;
+    private DateTime _suppressWakeUntilUtc = DateTime.MinValue;
     private int _lastX = int.MinValue;
     private int _lastY = int.MinValue;
     private int _lastSize = int.MinValue;
@@ -114,12 +115,13 @@ internal sealed class WidgetController : IDisposable
             Top = -32000,
         };
         _taskbarHost = new TaskbarHostWindow();
-        _taskbarHost.CloseRequested += EnterDormantMode;
+        _taskbarHost.CloseRequested += EnterDormantModeFromTaskbarClose;
         _staticTaskbarIcon = LoadStaticTaskbarIcon();
         _taskbarHost.Activated += (_, _) =>
         {
             var now = DateTime.UtcNow;
             if (_disposed || _handlingTaskbarClick || _suppressTaskbarActivation ||
+                now < _suppressWakeUntilUtc ||
                 now - _lastTaskbarActivationUtc < TimeSpan.FromSeconds(3))
             {
                 return;
@@ -135,6 +137,11 @@ internal sealed class WidgetController : IDisposable
                         if (_disposed) return;
                         if (_dormant)
                         {
+                            if (DateTime.UtcNow < _suppressWakeUntilUtc)
+                            {
+                                Log.Write("ignored taskbar activation after close window");
+                                return;
+                            }
                             Log.Write("taskbar button clicked (wake)");
                             WakeFromDormant();
                             BringCodexToForeground();
@@ -549,6 +556,7 @@ internal sealed class WidgetController : IDisposable
         _hoverCard.Hide();
         _hoverCardShown = false;
         _hoverButtonRect = null;
+        _nativeHoverSuppressor.ReleaseSuppressed();
     }
 
     private void EnterDormantMode()
@@ -562,6 +570,15 @@ internal sealed class WidgetController : IDisposable
         _tray.Visible = false;
         _taskbarHost.SetIcon(_staticTaskbarIcon);
         Log.Write("entered dormant mode");
+    }
+
+    private void EnterDormantModeFromTaskbarClose()
+    {
+        var now = DateTime.UtcNow;
+        _suppressWakeUntilUtc = now.AddMilliseconds(900);
+        _lastTaskbarActivationUtc = now;
+        Log.Write("taskbar close window requested");
+        EnterDormantMode();
     }
 
     private void WakeFromDormant()

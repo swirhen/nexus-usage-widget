@@ -103,6 +103,8 @@ The installer:
 
 Windows 11 does not provide a supported way for installers to pin a third-party app to the taskbar. The app therefore registers its own running taskbar button and tray icon on startup. To keep a permanent pinned icon, right-click the running taskbar button and choose Pin to taskbar.
 
+The executable embeds the Fireworks logo as its application icon, so the pinned taskbar icon uses the Fireworks logo instead of the generic blue Windows icon.
+
 ## Taskbar and tray notes
 
 - The notification-area icon uses the static app icon and opens a right-click menu with Show/Hide, Refresh, and Exit.
@@ -111,8 +113,9 @@ Windows 11 does not provide a supported way for installers to pin a third-party 
 - Hovering over the taskbar app button shows the detail card above the icon.
 - Hover detection works on every monitor's taskbar, and the card is positioned on the same monitor as the hovered button.
 - The detail card uses the target monitor's DPI: 546×525 physical pixels at 168 DPI and 390×375 at 120 DPI.
-- The taskbar host uses DWM iconic-thumbnail handling and hides the Explorer XAML window that Windows 11 shows for the native taskbar preview. The hide only runs while the cursor is over the Nexus button and no mouse button is down.
+- The taskbar host uses DWM iconic-thumbnail handling and hides the Explorer XAML/Composition windows that Windows 11 shows for the native taskbar preview. Re-shows are suppressed while the card is visible, and the windows are hidden again when hovering ends or a mouse button is pressed. This only runs while the cursor is over the Nexus button and no mouse button is down.
 - Choosing Close from the taskbar button context menu ends the visible widget and hides the tray icon, then switches the taskbar button to the static app icon. Click the static taskbar icon to wake the widget and tray icon again. To terminate the resident host completely, choose Exit from the tray icon's right-click menu.
+- After Close window enters dormant mode, Windows may activate the same taskbar button immediately. That activation is ignored for 900 ms so the window stays closed. Clicking the static icon later wakes the widget again.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
 - Native hover suppression targets the XAML window used by Windows 11 Explorer. It may need adjustment if a Windows update changes that implementation.

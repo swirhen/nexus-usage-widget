@@ -22,6 +22,7 @@ internal sealed class NativeHoverSuppressor : IDisposable
     private readonly uint _explorerProcessId;
     private readonly IntPtr _hook;
     private readonly IntPtr _mouseHook;
+    private readonly HashSet<IntPtr> _suppressedWindows = new();
     private long _ignoreUntilTick;
     private bool _clickFlyoutOpen;
     private int _hiddenCount;
@@ -79,6 +80,7 @@ internal sealed class NativeHoverSuppressor : IDisposable
                 message == NativeMethods.WmMiddleButtonDown ||
                 message == NativeMethods.WmXButtonDown)
             {
+                ReleaseSuppressed();
                 Volatile.Write(ref _ignoreUntilTick, Environment.TickCount64 + ButtonGuardMilliseconds);
                 _clickFlyoutOpen = true;
             }
@@ -93,6 +95,7 @@ internal sealed class NativeHoverSuppressor : IDisposable
         if (_disposed) return;
         if (IsAnyMouseButtonDown())
         {
+            ReleaseSuppressed();
             Volatile.Write(ref _ignoreUntilTick, Environment.TickCount64 + ButtonGuardMilliseconds);
             _clickFlyoutOpen = true;
         }
@@ -155,19 +158,43 @@ internal sealed class NativeHoverSuppressor : IDisposable
         var className = new StringBuilder(128);
         NativeMethods.GetClassName(hwnd, className, className.Capacity);
         var cls = className.ToString();
-        if (!cls.StartsWith("Xaml", StringComparison.OrdinalIgnoreCase)) return;
+        if (!IsFlyoutClass(cls)) return;
+        if (NativeMethods.GetAncestor(hwnd, NativeMethods.GaRoot) != hwnd) return;
 
         var titleBuilder = new StringBuilder(128);
         NativeMethods.GetWindowText(hwnd, titleBuilder, titleBuilder.Capacity);
         var title = titleBuilder.ToString();
         if (string.Equals(title, "Task Switching", StringComparison.OrdinalIgnoreCase)) return;
-        if (source == "sweep" && !NativeMethods.IsWindowVisible(hwnd)) return;
 
         NativeMethods.ShowWindow(hwnd, NativeMethods.SwHide);
-        _hiddenCount++;
-        Log.Write(
-            "native taskbar flyout hidden: source=" + source +
-            " hwnd=" + hwnd + " class=" + cls + " title=[" + title + "] count=" + _hiddenCount);
+        var newlySuppressed = _suppressedWindows.Add(hwnd);
+        if (newlySuppressed || source == "show")
+        {
+            _hiddenCount++;
+            Log.Write(
+                "native taskbar flyout hidden: source=" + source +
+                " hwnd=" + hwnd + " class=" + cls + " title=[" + title + "]" +
+                " count=" + _hiddenCount);
+        }
+    }
+
+    private static bool IsFlyoutClass(string cls)
+    {
+        return cls.StartsWith("Xaml", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("Windows.UI.Composition.DesktopWindowContentBridge", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("Microsoft.UI.Content.DesktopChildSiteBridge", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public void ReleaseSuppressed()
+    {
+        _clickFlyoutOpen = false;
+        if (_suppressedWindows.Count == 0) return;
+        foreach (var hwnd in _suppressedWindows)
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SwHide);
+        }
+        Log.Write("native taskbar flyout released: count=" + _suppressedWindows.Count);
+        _suppressedWindows.Clear();
     }
 
     private static bool IsAnyMouseButtonDown()
@@ -184,6 +211,7 @@ internal sealed class NativeHoverSuppressor : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        ReleaseSuppressed();
         _disposed = true;
         if (_hook != IntPtr.Zero)
         {
