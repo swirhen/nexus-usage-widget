@@ -10,7 +10,6 @@ using Color = System.Windows.Media.Color;
 using Colors = System.Windows.Media.Colors;
 using FontFamily = System.Windows.Media.FontFamily;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
-using Orientation = System.Windows.Controls.Orientation;
 using VerticalAlignment = System.Windows.VerticalAlignment;
 
 namespace NexusUsageWidget;
@@ -29,26 +28,25 @@ internal sealed class DetailCardWindow : Window
     private static readonly Brush TextSecondary = Frozen(0xC9, 0xC2, 0xC2);
     private static readonly Brush TextMuted = Frozen(0xB6, 0xAD, 0xAF);
     private static readonly Brush NormalAccent = Frozen(0x43, 0xCF, 0x9D);
-    private static readonly Brush NormalBadgeBackground = Frozen(0x5E, 0x1D, 0x45);
-    private static readonly Brush NormalBadgeText = Frozen(0xFF, 0xC0, 0xE7);
     private static readonly Brush WarningAccent = Frozen(0xFF, 0xBA, 0x50);
-    private static readonly Brush WarningBadgeBackground = Frozen(0x5A, 0x2B, 0x12);
-    private static readonly Brush WarningBadgeText = Frozen(0xFF, 0xD0, 0x8A);
     private static readonly Brush DangerAccent = Frozen(0xFB, 0x2D, 0x74);
-    private static readonly Brush DangerBadgeBackground = Frozen(0x5A, 0x16, 0x30);
-    private static readonly Brush DangerBadgeText = Frozen(0xFC, 0xA1, 0xB4);
+    private static readonly Brush DangerText = Frozen(0xFC, 0xA1, 0xB4);
 
     private readonly TextBlock _updatedText;
-    private readonly Border _badge;
-    private readonly TextBlock _badgeText;
-    private readonly TextBlock _valueText;
-    private readonly TextBlock _captionText;
-    private readonly Border _barTrack;
-    private readonly Border _barFill;
-    private readonly TextBlock _remainingText;
+    private readonly TextBlock _localValueText;
+    private readonly Border _localBarTrack;
+    private readonly Border _localBarFill;
+    private readonly TextBlock _localCostText;
+    private readonly TextBlock _localDetailText;
+    private readonly TextBlock _officialValueText;
+    private readonly Border _officialBarTrack;
+    private readonly Border _officialBarFill;
+    private readonly TextBlock _officialRemainingText;
+    private readonly TextBlock _officialDetailText;
     private readonly TextBlock _resetText;
     private readonly TextBlock _periodText;
-    private double _usedPercent;
+    private double _localPercent;
+    private double _officialPercent;
 
     public DetailCardWindow()
     {
@@ -82,13 +80,7 @@ internal sealed class DetailCardWindow : Window
             Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        titleStack.Children.Add(new TextBlock
-        {
-            Text = "Nexus 使用量",
-            FontSize = 15,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextPrimary,
-        });
+        titleStack.Children.Add(MakeText("Nexus 使用量", 15, FontWeights.SemiBold, TextPrimary));
         titleStack.Children.Add(new TextBlock
         {
             Text = "Fireworks Nexus",
@@ -118,133 +110,91 @@ internal sealed class DetailCardWindow : Window
         header.Children.Add(titleStack);
         header.Children.Add(_updatedText);
 
-        _badgeText = new TextBlock
+        _localValueText = MakeMetricValue();
+        _localCostText = MakeMetricSubValue("推定額を取得中…");
+        _localDetailText = MakeMetricCaption("–");
+        var localStack = MakeMetricStack(
+            "ローカル月間推定",
+            _localValueText,
+            out _localBarTrack,
+            out _localBarFill,
+            _localCostText,
+            _localDetailText);
+
+        _officialValueText = MakeMetricValue();
+        _officialRemainingText = MakeMetricSubValue("残り –");
+        _officialDetailText = MakeMetricCaption("取得中");
+        var officialStack = MakeMetricStack(
+            "公式月間使用率",
+            _officialValueText,
+            out _officialBarTrack,
+            out _officialBarFill,
+            _officialRemainingText,
+            _officialDetailText);
+
+        var divider = new Border
         {
-            Text = "取得中",
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextMuted,
+            Width = 1,
+            Background = BorderBrushValue,
+            Margin = new Thickness(9, 1, 9, 1),
         };
-        _badge = new Border
+        var metrics = new Grid();
+        metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(localStack, 0);
+        Grid.SetColumn(divider, 1);
+        Grid.SetColumn(officialStack, 2);
+        metrics.Children.Add(localStack);
+        metrics.Children.Add(divider);
+        metrics.Children.Add(officialStack);
+
+        var separator = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(8, 3, 8, 3),
-            Background = TrackBrush,
+            Height = 1,
+            Background = BorderBrushValue,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
+
+        _resetText = new TextBlock
+        {
+            Text = "–",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextPrimary,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            Child = _badgeText,
+            FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"),
         };
-
-        var topRow = new Grid();
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var metricLabel = new TextBlock
+        var resetRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        resetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        resetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var resetLabel = new TextBlock
         {
-            Text = "月間プラン",
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextSecondary,
+            Text = "リセット",
+            FontSize = 11.5,
+            Foreground = TextMuted,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(metricLabel, 0);
-        Grid.SetColumn(_badge, 1);
-        topRow.Children.Add(metricLabel);
-        topRow.Children.Add(_badge);
-
-        _valueText = new TextBlock
-        {
-            Text = "--",
-            FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
-            FontSize = 36,
-            FontWeight = FontWeights.Bold,
-            Foreground = TextPrimary,
-            VerticalAlignment = VerticalAlignment.Bottom,
-        };
-        var unitText = new TextBlock
-        {
-            Text = "%",
-            FontSize = 16,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextSecondary,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(2, 0, 0, 5),
-        };
-        _captionText = new TextBlock
-        {
-            Text = "使用",
-            FontSize = 12,
-            Foreground = TextMuted,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(8, 0, 0, 6),
-        };
-        var valueRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 6, 0, 0),
-        };
-        valueRow.Children.Add(_valueText);
-        valueRow.Children.Add(unitText);
-        valueRow.Children.Add(_captionText);
-
-        _barFill = new Border
-        {
-            Height = 8,
-            CornerRadius = new CornerRadius(4),
-            Background = NormalAccent,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Width = 0,
-        };
-        _barTrack = new Border
-        {
-            Height = 8,
-            CornerRadius = new CornerRadius(4),
-            Background = TrackBrush,
-            Margin = new Thickness(0, 10, 0, 0),
-            ClipToBounds = true,
-            Child = _barFill,
-        };
-        _barTrack.SizeChanged += (_, _) => UpdateBarWidth();
-
-        _remainingText = MakeFactValue("–");
-        _resetText = MakeFactValue("–");
-        var facts = new Grid { Margin = new Thickness(0, 12, 0, 0) };
-        facts.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var remainingLabel = MakeFactLabel("残り");
-        var resetLabel = MakeFactLabel("リセット");
-        resetLabel.Margin = new Thickness(0, 4, 0, 0);
-        _resetText.Margin = new Thickness(0, 4, 0, 0);
-        Grid.SetRow(remainingLabel, 0);
-        Grid.SetColumn(remainingLabel, 0);
-        Grid.SetRow(_remainingText, 0);
-        Grid.SetColumn(_remainingText, 1);
-        Grid.SetRow(resetLabel, 1);
         Grid.SetColumn(resetLabel, 0);
-        Grid.SetRow(_resetText, 1);
         Grid.SetColumn(_resetText, 1);
-        facts.Children.Add(remainingLabel);
-        facts.Children.Add(_remainingText);
-        facts.Children.Add(resetLabel);
-        facts.Children.Add(_resetText);
+        resetRow.Children.Add(resetLabel);
+        resetRow.Children.Add(_resetText);
 
         _periodText = new TextBlock
         {
             Text = "集計期間: –",
             FontSize = 10.5,
             Foreground = TextMuted,
-            Margin = new Thickness(0, 10, 0, 0),
+            Margin = new Thickness(0, 6, 0, 0),
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
 
         var tileStack = new StackPanel();
-        tileStack.Children.Add(topRow);
-        tileStack.Children.Add(valueRow);
-        tileStack.Children.Add(_barTrack);
-        tileStack.Children.Add(facts);
+        tileStack.Children.Add(metrics);
+        tileStack.Children.Add(separator);
+        tileStack.Children.Add(resetRow);
         tileStack.Children.Add(_periodText);
 
         var tile = new Border
@@ -253,7 +203,7 @@ internal sealed class DetailCardWindow : Window
             BorderBrush = BorderBrushValue,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(13, 12, 13, 12),
+            Padding = new Thickness(13, 11, 13, 11),
             Margin = new Thickness(0, 12, 0, 0),
             Child = tileStack,
         };
@@ -284,72 +234,70 @@ internal sealed class DetailCardWindow : Window
         var outer = new Grid { Margin = new Thickness(ShadowMarginDip) };
         outer.Children.Add(card);
         Content = outer;
+        _localBarTrack.SizeChanged += (_, _) => UpdateBarWidths();
+        _officialBarTrack.SizeChanged += (_, _) => UpdateBarWidths();
         SourceInitialized += OnSourceInitialized;
     }
 
     public void SetLoading()
     {
-        _usedPercent = 0;
-        UpdateBarWidth();
         _updatedText.Text = "取得中…";
-        _badge.Background = TrackBrush;
-        _badgeText.Text = "取得中";
-        _badgeText.Foreground = TextMuted;
-        _valueText.Text = "--";
-        _valueText.FontSize = 36;
-        _valueText.Foreground = TextPrimary;
-        _captionText.Text = "使用";
-        _barFill.Background = TextMuted;
-        _remainingText.Text = "–";
+        SetBar(_localValueText, _localBarFill, ref _localPercent, null, TextMuted, "--%");
+        SetBar(_officialValueText, _officialBarFill, ref _officialPercent, null, TextMuted, "--%");
+        _localCostText.Text = "推定額を取得中…";
+        _localDetailText.Text = "–";
+        _officialRemainingText.Text = "残り –";
+        _officialDetailText.Text = "取得中";
         _resetText.Text = "–";
         _periodText.Text = "集計期間: –";
     }
 
     public void SetUsage(UsageData data)
     {
-        var used = data.MonthlyUsedPercent;
-        Brush accent;
-        Brush badgeBackground;
-        Brush badgeForeground;
-        string stateLabel;
-        if (used >= 100)
+        _updatedText.Text = "取得 " + FormatTime(data.FetchedAt) + " JST";
+
+        var official = data.MonthlyUsedPercent;
+        var officialState = StateFor(official);
+        SetBar(
+            _officialValueText,
+            _officialBarFill,
+            ref _officialPercent,
+            official,
+            officialState.Accent,
+            WidgetWindow.FormatPercent(official) + "%");
+        _officialRemainingText.Text = "残り " + WidgetWindow.FormatPercent(data.MonthlyRemainingPercent) + "%";
+        _officialDetailText.Text = officialState.Label;
+
+        var local = data.LocalMonthly;
+        if (local is not null)
         {
-            accent = DangerAccent;
-            badgeBackground = DangerBadgeBackground;
-            badgeForeground = DangerBadgeText;
-            stateLabel = "上限到達";
-        }
-        else if (used >= 85)
-        {
-            accent = WarningAccent;
-            badgeBackground = WarningBadgeBackground;
-            badgeForeground = WarningBadgeText;
-            stateLabel = "残りわずか";
+            var localState = StateFor(local.UsedPercent);
+            SetBar(
+                _localValueText,
+                _localBarFill,
+                ref _localPercent,
+                local.UsedPercent,
+                localState.Accent,
+                WidgetWindow.FormatPercent(local.UsedPercent) + "%");
+            _localCostText.Text =
+                "推定 " + WidgetWindow.FormatUsd(local.EstimatedCostUsd) + " / " +
+                WidgetWindow.FormatUsd(local.AllowanceUsd, false);
+            _localDetailText.Text = local.RequestCount.ToString("N0", CultureInfo.InvariantCulture) +
+                                    "回・" + local.SessionCount + "セッション";
+            if (local.UnpricedRequests > 0)
+            {
+                _localDetailText.Text += "・未価格" + local.UnpricedRequests;
+            }
         }
         else
         {
-            accent = NormalAccent;
-            badgeBackground = NormalBadgeBackground;
-            badgeForeground = NormalBadgeText;
-            stateLabel = "余裕あり";
+            SetBar(_localValueText, _localBarFill, ref _localPercent, null, DangerAccent, "--%");
+            _localValueText.Foreground = DangerText;
+            _localCostText.Text = "ローカル推定を取得できません";
+            _localDetailText.Text = "CLIエラー";
         }
 
-        _usedPercent = used;
-        UpdateBarWidth();
-        _barFill.Background = accent;
-        _badge.Background = badgeBackground;
-        _badgeText.Text = stateLabel;
-        _badgeText.Foreground = badgeForeground;
-
-        var value = WidgetWindow.FormatPercent(used);
-        _valueText.Text = value;
-        _valueText.FontSize = value.Length >= 5 ? 30 : 36;
-        _valueText.Foreground = TextPrimary;
-        _captionText.Text = "使用";
-        _remainingText.Text = WidgetWindow.FormatPercent(data.MonthlyRemainingPercent) + "%";
         _resetText.Text = FormatJst(data.MonthlyEnd) ?? "–";
-        _updatedText.Text = "取得 " + FormatTime(data.FetchedAt) + " JST";
-
         var start = FormatShortJst(data.MonthlyStart);
         var end = FormatShortJst(data.MonthlyEnd);
         _periodText.Text = start is not null && end is not null
@@ -359,27 +307,45 @@ internal sealed class DetailCardWindow : Window
 
     public void SetError(string message)
     {
-        _usedPercent = 0;
-        UpdateBarWidth();
         _updatedText.Text = "取得エラー";
-        _badge.Background = DangerBadgeBackground;
-        _badgeText.Text = "エラー";
-        _badgeText.Foreground = DangerBadgeText;
-        _valueText.Text = "--";
-        _valueText.FontSize = 36;
-        _valueText.Foreground = DangerBadgeText;
-        _captionText.Text = "使用";
-        _barFill.Background = DangerAccent;
-        _remainingText.Text = "–";
+        SetBar(_localValueText, _localBarFill, ref _localPercent, null, DangerAccent, "--%");
+        SetBar(_officialValueText, _officialBarFill, ref _officialPercent, null, DangerAccent, "--%");
+        _localCostText.Text = "取得できません";
+        _localDetailText.Text = "エラー";
+        _officialRemainingText.Text = "残り –";
+        _officialDetailText.Text = "エラー";
+        _localValueText.Foreground = DangerText;
+        _officialValueText.Foreground = DangerText;
         _resetText.Text = "–";
         _periodText.Text = message;
     }
 
-    private void UpdateBarWidth()
+    private void SetBar(
+        TextBlock valueText,
+        Border fill,
+        ref double percent,
+        double? value,
+        Brush accent,
+        string display)
     {
-        if (_barTrack.ActualWidth <= 0) return;
-        var fraction = Math.Clamp(_usedPercent / 100.0, 0, 1);
-        _barFill.Width = _barTrack.ActualWidth * fraction;
+        percent = value ?? 0;
+        fill.Background = accent;
+        valueText.Text = display;
+        valueText.FontSize = display.Length >= 6 ? 22 : 26;
+        valueText.Foreground = TextPrimary;
+        UpdateBarWidths();
+    }
+
+    private void UpdateBarWidths()
+    {
+        UpdateBarWidth(_localBarTrack, _localBarFill, _localPercent);
+        UpdateBarWidth(_officialBarTrack, _officialBarFill, _officialPercent);
+    }
+
+    private static void UpdateBarWidth(Border track, Border fill, double percent)
+    {
+        if (track.ActualWidth <= 0) return;
+        fill.Width = track.ActualWidth * Math.Clamp(percent / 100.0, 0, 1);
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -390,28 +356,104 @@ internal sealed class DetailCardWindow : Window
         NativeMethods.SetWindowLongPtr(handle, NativeMethods.GwlExStyle, new IntPtr(style));
     }
 
-    private static TextBlock MakeFactLabel(string text)
+    private static (Brush Accent, string Label) StateFor(double used)
     {
-        return new TextBlock
+        if (used >= 100) return (DangerAccent, "上限到達");
+        if (used >= 85) return (WarningAccent, "残りわずか");
+        return (NormalAccent, "余裕あり");
+    }
+
+    private static StackPanel MakeMetricStack(
+        string label,
+        TextBlock valueText,
+        out Border track,
+        out Border fill,
+        TextBlock subValue,
+        TextBlock caption)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
         {
-            Text = text,
-            FontSize = 12,
-            Foreground = TextMuted,
-            VerticalAlignment = VerticalAlignment.Center,
+            Text = label,
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = TextSecondary,
+        });
+        stack.Children.Add(valueText);
+        track = MakeBar(out fill);
+        stack.Children.Add(track);
+        stack.Children.Add(subValue);
+        stack.Children.Add(caption);
+        return stack;
+    }
+
+    private static Border MakeBar(out Border fill)
+    {
+        fill = new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = NormalAccent,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 0,
+        };
+        return new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = TrackBrush,
+            Margin = new Thickness(0, 5, 0, 0),
+            ClipToBounds = true,
+            Child = fill,
         };
     }
 
-    private static TextBlock MakeFactValue(string text)
+    private static TextBlock MakeMetricValue()
+    {
+        return new TextBlock
+        {
+            Text = "--%",
+            FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
+            FontSize = 26,
+            FontWeight = FontWeights.Bold,
+            Foreground = TextPrimary,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+    }
+
+    private static TextBlock MakeMetricSubValue(string text)
     {
         return new TextBlock
         {
             Text = text,
-            FontSize = 12.5,
+            FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = TextPrimary,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"),
+            Margin = new Thickness(0, 5, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+    }
+
+    private static TextBlock MakeMetricCaption(string text)
+    {
+        return new TextBlock
+        {
+            Text = text,
+            FontSize = 10,
+            Foreground = TextMuted,
+            Margin = new Thickness(0, 2, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+    }
+
+    private static TextBlock MakeText(string text, double size, FontWeight weight, Brush foreground)
+    {
+        return new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            FontWeight = weight,
+            Foreground = foreground,
         };
     }
 

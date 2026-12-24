@@ -478,8 +478,13 @@ internal sealed class WidgetController : IDisposable
                 _widget.SetUsage(data);
                 _detailCard.SetUsage(data);
                 _hoverCard.SetUsage(data);
-                UpdateStatusIcons(data.MonthlyUsedPercent, false);
-                _tray.Text = "Nexus Usage 月間 " + WidgetWindow.FormatPercent(data.MonthlyUsedPercent) + "%";
+                var local = data.LocalMonthly;
+                UpdateStatusIcons(local?.UsedPercent, local is null);
+                _tray.Text = local is not null
+                    ? "Nexus Usage ローカル " + WidgetWindow.FormatPercent(local.UsedPercent) +
+                      "% / 公式 " + WidgetWindow.FormatPercent(data.MonthlyUsedPercent) + "%"
+                    : "Nexus Usage ローカル取得エラー / 公式 " +
+                      WidgetWindow.FormatPercent(data.MonthlyUsedPercent) + "%";
             });
         }
         catch (OperationCanceledException)

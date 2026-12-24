@@ -2,17 +2,17 @@
 
 English | [日本語](README.ja.md)
 
-An unofficial Windows desktop companion that shows the Fireworks Nexus monthly plan usage as a circular gauge next to the Codex desktop composer.
+An unofficial Windows desktop companion that shows a local monthly usage estimate as a circular gauge next to the Codex desktop composer, alongside the official monthly percentage in the detail card.
 
 ![Circular usage widget](docs/images/circle-widget.png)
 
 ## Features
 
-- Shows a circular monthly-usage gauge beside the Codex desktop input field only while the Codex window is active.
+- Shows one circular gauge with the local monthly usage estimate beside the Codex desktop input field only while the Codex window is active.
 - Detects the composer with Windows UI Automation and follows window moves and resizes.
-- Left-click the circular widget to toggle a detailed card with the usage bar, remaining percentage, reset time, billing period, and fetch time.
+- Left-click the circular widget to toggle a detailed card that places the local monthly estimate and the official monthly percentage side by side, with bars, estimated cost and allowance, remaining percentage, reset time, billing period, and fetch time.
 - Right-click the circular widget to refresh immediately.
-- Renders a live circular graph on the taskbar app button and uses the static app icon in the notification area.
+- Renders the local monthly estimate on the taskbar app button and uses the static app icon in the notification area.
 - Refreshes usage every 60 seconds and updates the widget, detail card, and taskbar icon together. The tray icon stays static.
 - Uses colors sampled from the Nexus dark-mode UI.
 
@@ -52,7 +52,11 @@ The widget is read-only and does not store API keys.
 - The account and user resource are read from `~/.nexus/minted-key.json` (`userName`).
 - If that file is unavailable, set `NEXUS_USER_RESOURCE` to `accounts/<account>/users/<user>`.
 - Usage is read from `GET https://api.fireworks.ai/v1/accounts/{account}/users/{user}/nexusPlanUsage`.
-- The widget displays `monthly.usedPercent`, `monthly.startTime`, and `monthly.endTime`. It intentionally does not display the 5-hour or weekly limits.
+- The official card value uses `monthly.usedPercent`, `monthly.startTime`, and `monthly.endTime`. It intentionally does not display the 5-hour or weekly limits.
+- The local estimate runs `nexus codex usage --days N --last-n 30 --json`, keeps sessions whose start time falls inside the official monthly period, and sums `totals.cost` and `requests`.
+- Local estimated usage is `estimated cost ÷ monthly allowance × 100`. The default allowance is 85 USD. Set `NEXUS_WIDGET_MONTHLY_ALLOWANCE_USD` before launching the app to override it.
+- The local figure is an estimate based on token counts and published rates. It does not include other harnesses, other PCs, or auxiliary requests. Nexus CLI caps `--last-n` at 30 sessions. The official monthly API can also lag behind current usage, so the two values may differ.
+- The tray tooltip shows both the local estimate and the official monthly percentage.
 
 ## Build
 

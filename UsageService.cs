@@ -1,24 +1,41 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace NexusUsageWidget;
+
+internal sealed record LocalMonthlyUsage(
+    double EstimatedCostUsd,
+    double AllowanceUsd,
+    double UsedPercent,
+    double RemainingPercent,
+    int SessionCount,
+    int RequestCount,
+    int UnpricedRequests);
 
 internal sealed record UsageData(
     double MonthlyUsedPercent,
     double MonthlyRemainingPercent,
     DateTimeOffset? MonthlyStart,
     DateTimeOffset? MonthlyEnd,
-    DateTimeOffset FetchedAt);
+    DateTimeOffset FetchedAt,
+    LocalMonthlyUsage? LocalMonthly,
+    string? LocalError);
 
 internal sealed partial class UsageService
 {
     private const string CredentialTarget = "fireworks-api-key.FireworksAI";
     private const string ApiBase = "https://api.fireworks.ai";
+    private const double DefaultMonthlyAllowanceUsd = 85.0;
+    private const string AllowanceEnvironmentVariable = "NEXUS_WIDGET_MONTHLY_ALLOWANCE_USD";
+    private const int LocalSessionLimit = 30;
+    private static readonly TimeSpan LocalCommandTimeout = TimeSpan.FromSeconds(20);
 
     private static readonly HttpClient Http = new()
     {
@@ -27,6 +44,9 @@ internal sealed partial class UsageService
 
     [GeneratedRegex("^accounts/([^/]+)/users/([^/]+)$")]
     private static partial Regex UserResourceRegex();
+
+    [GeneratedRegex(@"rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})")]
+    private static partial Regex SessionStartRegex();
 
     public async Task<UsageData> FetchAsync(CancellationToken cancellationToken)
     {
@@ -92,12 +112,233 @@ internal sealed partial class UsageService
             monthlyEnd = parsedEnd;
         }
 
+        LocalMonthlyUsage? localMonthly = null;
+        string? localError = null;
+        try
+        {
+            localMonthly = await FetchLocalMonthlyAsync(monthlyStart, monthlyEnd, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            localError = ex.Message;
+            Log.Write("local usage error: " + ex.Message);
+        }
+
         return new UsageData(
             monthlyUsed,
             Math.Max(0, 100 - monthlyUsed),
             monthlyStart,
             monthlyEnd,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            localMonthly,
+            localError);
+    }
+
+    private static async Task<LocalMonthlyUsage> FetchLocalMonthlyAsync(
+        DateTimeOffset? monthlyStart,
+        DateTimeOffset? monthlyEnd,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var windowStart = monthlyStart ??
+            new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
+        var lookbackDays = Math.Clamp((int)Math.Ceiling((now - windowStart).TotalDays) + 2, 1, 365);
+
+        var (cliPath, isScript) = FindNexusCli();
+        var arguments = $"codex usage --days {lookbackDays} --last-n {LocalSessionLimit} --json";
+        var startInfo = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        if (isScript)
+        {
+            startInfo.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+            startInfo.Arguments = $"/d /s /c \"\"{cliPath}\" {arguments}\"";
+        }
+        else
+        {
+            startInfo.FileName = cliPath;
+            startInfo.Arguments = arguments;
+        }
+
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
+        {
+            throw new InvalidOperationException("nexus codex usage を起動できませんでした。");
+        }
+
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(LocalCommandTimeout);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // The process may already have exited.
+            }
+            if (cancellationToken.IsCancellationRequested) throw;
+            throw new InvalidOperationException("nexus codex usage がタイムアウトしました。");
+        }
+
+        var stdout = await stdoutTask.ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        if (process.ExitCode != 0)
+        {
+            var detail = FirstNonEmptyLine(stderr) ?? FirstNonEmptyLine(stdout) ?? "詳細なし";
+            throw new InvalidOperationException(
+                "nexus codex usage が終了コード " + process.ExitCode + " で失敗しました: " + detail);
+        }
+
+        return ParseLocalMonthly(stdout, windowStart, monthlyEnd);
+    }
+
+    private static LocalMonthlyUsage ParseLocalMonthly(
+        string json,
+        DateTimeOffset windowStart,
+        DateTimeOffset? windowEnd)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("sessions", out var sessions) ||
+            sessions.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException("nexus codex usage の応答に sessions がありません。");
+        }
+
+        var cost = 0.0;
+        var sessionCount = 0;
+        var requestCount = 0;
+        var unpricedRequests = 0;
+        foreach (var session in sessions.EnumerateArray())
+        {
+            if (!session.TryGetProperty("path", out var pathElement) ||
+                !TryReadSessionStart(pathElement.GetString(), out var startedAt) ||
+                startedAt < windowStart ||
+                (windowEnd is not null && startedAt >= windowEnd.Value))
+            {
+                continue;
+            }
+            if (!session.TryGetProperty("totals", out var totals) ||
+                !totals.TryGetProperty("cost", out var costElement) ||
+                !costElement.TryGetDouble(out var sessionCost))
+            {
+                continue;
+            }
+            cost += sessionCost;
+            sessionCount++;
+            if (session.TryGetProperty("requests", out var requestsElement) &&
+                requestsElement.TryGetInt32(out var requests))
+            {
+                requestCount += requests;
+            }
+            if (session.TryGetProperty("unpriced", out var unpricedElement) &&
+                unpricedElement.TryGetInt32(out var unpriced))
+            {
+                unpricedRequests += unpriced;
+            }
+        }
+
+        var allowance = ReadMonthlyAllowanceUsd();
+        var usedPercent = cost / allowance * 100.0;
+        return new LocalMonthlyUsage(
+            cost,
+            allowance,
+            usedPercent,
+            Math.Max(0, 100.0 - usedPercent),
+            sessionCount,
+            requestCount,
+            unpricedRequests);
+    }
+
+    private static bool TryReadSessionStart(string? path, out DateTimeOffset startedAt)
+    {
+        startedAt = default;
+        if (string.IsNullOrEmpty(path)) return false;
+        var match = SessionStartRegex().Match(path);
+        if (!match.Success) return false;
+        if (!DateTime.TryParseExact(
+                $"{match.Groups[1].Value}-{match.Groups[2].Value}-{match.Groups[3].Value} " +
+                $"{match.Groups[4].Value}:{match.Groups[5].Value}:{match.Groups[6].Value}",
+                "yyyy-MM-dd HH:mm:ss",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var local))
+        {
+            return false;
+        }
+        startedAt = new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local)).ToUniversalTime();
+        return true;
+    }
+
+    private static double ReadMonthlyAllowanceUsd()
+    {
+        var configured = Environment.GetEnvironmentVariable(AllowanceEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(configured) &&
+            double.TryParse(configured, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+            parsed > 0)
+        {
+            return parsed;
+        }
+        return DefaultMonthlyAllowanceUsd;
+    }
+
+    private static (string Path, bool IsScript) FindNexusCli()
+    {
+        var configured = Environment.GetEnvironmentVariable("NEXUS_CLI_PATH");
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        {
+            var extension = Path.GetExtension(configured);
+            return (configured, extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
+                                 extension.Equals(".bat", StringComparison.OrdinalIgnoreCase));
+        }
+
+        var candidates = new List<string>();
+        var pathVariable = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var directory in pathVariable.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            candidates.Add(Path.Combine(directory.Trim(), "nexus.exe"));
+            candidates.Add(Path.Combine(directory.Trim(), "nexus.cmd"));
+            candidates.Add(Path.Combine(directory.Trim(), "nexus.bat"));
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        candidates.Add(Path.Combine(home, ".local", "bin", "nexus.exe"));
+        candidates.Add(Path.Combine(home, ".local", "bin", "nexus.cmd"));
+        foreach (var candidate in candidates)
+        {
+            if (!File.Exists(candidate)) continue;
+            var extension = Path.GetExtension(candidate);
+            return (candidate, extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
+                                 extension.Equals(".bat", StringComparison.OrdinalIgnoreCase));
+        }
+        throw new InvalidOperationException("nexus コマンドが見つかりません。PATH または NEXUS_CLI_PATH を確認してください。");
+    }
+
+    private static string? FirstNonEmptyLine(string text)
+    {
+        foreach (var line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length > 0) return trimmed;
+        }
+        return null;
     }
 
     private static (string AccountId, string UserId) ReadIdentity()

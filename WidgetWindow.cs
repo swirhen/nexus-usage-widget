@@ -217,7 +217,23 @@ internal sealed class WidgetWindow : Window
 
     public void SetUsage(UsageData data)
     {
-        var used = data.MonthlyUsedPercent;
+        var local = data.LocalMonthly;
+        if (local is null)
+        {
+            _ring.Progress = 0;
+            _ring.ProgressBrush = DangerBrush;
+            _valueText.Text = "--%";
+            _valueText.FontSize = 19;
+            _valueText.Foreground = DangerTextBrush;
+            _logoMark.Opacity = 1;
+            _root.ToolTip =
+                "月間ローカル推定を取得できませんでした\n" +
+                (data.LocalError ?? "nexus codex usage --json の結果がありません") +
+                "\n公式月間使用率: " + FormatPercent(data.MonthlyUsedPercent) + "%";
+            return;
+        }
+
+        var used = local.UsedPercent;
         var stateBrush = used >= 100 ? DangerBrush : used >= 85 ? WarningBrush : NormalBrush;
         _ring.Progress = used / 100.0;
         _ring.ProgressBrush = stateBrush;
@@ -229,8 +245,10 @@ internal sealed class WidgetWindow : Window
 
         var lines = new List<string>
         {
-            "Fireworks Nexus 月間プラン",
-            FormatPercent(used) + "% 使用（残り " + FormatPercent(data.MonthlyRemainingPercent) + "%）",
+            "Fireworks Nexus 月間ローカル推定",
+            FormatPercent(used) + "% 使用（残り " + FormatPercent(local.RemainingPercent) + "%）",
+            "推定 " + FormatUsd(local.EstimatedCostUsd) + " / " + FormatUsd(local.AllowanceUsd, false),
+            "公式月間使用率: " + FormatPercent(data.MonthlyUsedPercent) + "%",
         };
         if (data.MonthlyEnd is not null)
         {
@@ -268,6 +286,11 @@ internal sealed class WidgetWindow : Window
         return rounded == Math.Truncate(rounded)
             ? rounded.ToString("0", CultureInfo.InvariantCulture)
             : rounded.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    internal static string FormatUsd(double value, bool cents = true)
+    {
+        return "$" + value.ToString(cents ? "0.00" : "0.##", CultureInfo.InvariantCulture);
     }
 
     private static string FormatJst(DateTimeOffset value)
