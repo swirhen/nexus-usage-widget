@@ -1,5 +1,5 @@
 #define MyAppName "Nexus Usage Widget"
-#define MyAppVersion "1.0.8"
+#define MyAppVersion "1.0.9"
 #define MyAppPublisher "swirhen"
 #define MyAppExeName "NexusUsageWidget.exe"
 

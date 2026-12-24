@@ -121,7 +121,7 @@ internal sealed class TaskbarButtonLocator
 
 // タスクバーのボタンの真上に透明なウィンドウを重ね、Explorer にホバーを検知させない。
 // 標準プレビューは後から隠すのではなく、そもそも作られなくなる。UI スレッドから使う。
-internal sealed class TaskbarButtonCovers : IDisposable
+internal sealed class TaskbarButtonCovers(Action<IntPtr, NativeMethods.Rect> showMenu) : IDisposable
 {
     private readonly Dictionary<IntPtr, CoverForm> _covers = new();
 
@@ -139,7 +139,7 @@ internal sealed class TaskbarButtonCovers : IDisposable
         {
             if (!_covers.TryGetValue(button.Taskbar, out var cover))
             {
-                cover = new CoverForm();
+                cover = new CoverForm(showMenu);
                 _covers[button.Taskbar] = cover;
                 Log.Write("taskbar button cover added: taskbar=" + button.Taskbar);
             }
@@ -161,14 +161,16 @@ internal sealed class TaskbarButtonCovers : IDisposable
         private const int WmMouseActivate = 0x0021;
         private const int MaNoActivate = 3;
 
+        private readonly Action<IntPtr, NativeMethods.Rect> _showMenu;
         private NativeMethods.Rect _rect;
         private Drawing.Point _leftDownAt;
         private bool _leftDown;
         private bool _dragPending;
         private bool _suspended;
 
-        public CoverForm()
+        public CoverForm(Action<IntPtr, NativeMethods.Rect> showMenu)
         {
+            _showMenu = showMenu;
             FormBorderStyle = WinForms.FormBorderStyle.None;
             StartPosition = WinForms.FormStartPosition.Manual;
             AutoScaleMode = WinForms.AutoScaleMode.None;
@@ -266,7 +268,10 @@ internal sealed class TaskbarButtonCovers : IDisposable
             }
             else if (e.Button == WinForms.MouseButtons.Right && ClientRectangle.Contains(e.Location))
             {
-                PassToTaskbar(rightButton: true);
+                // 標準メニューは、メイン画面でアイコンから離れた位置に出ることがある。
+                // 普段はアプリのメニューを出し、Shift を押しているときだけ標準メニューを開く。
+                if (ModifierKeys.HasFlag(WinForms.Keys.Shift)) PassToTaskbar(rightButton: true);
+                else _showMenu(Handle, _rect);
             }
         }
 
@@ -278,6 +283,8 @@ internal sealed class TaskbarButtonCovers : IDisposable
             NativeMethods.ShowWindow(Handle, NativeMethods.SwHide);
             // タスクバーがカーソルを認識してから押さないと、クリックが無視される。
             NativeMethods.SendMouseNudge();
+            // Shift を押したままだと、ピン留めなどの項目がない古いメニューになる。
+            if (rightButton) NativeMethods.ReleaseShiftKeys();
             await Task.Delay(40);
             NativeMethods.SendMouseButton(rightButton, down: true);
             if (rightButton) NativeMethods.SendMouseButton(rightButton, down: false);

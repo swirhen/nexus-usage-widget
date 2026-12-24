@@ -52,7 +52,7 @@ internal sealed class WidgetController : IDisposable
     private readonly DetailCardWindow _hoverCard;
     private readonly TaskbarHostWindow _taskbarHost;
     private readonly TaskbarButtonLocator _buttonLocator = new();
-    private readonly TaskbarButtonCovers _buttonCovers = new();
+    private readonly TaskbarButtonCovers _buttonCovers;
     private readonly UsageService _usageService = new();
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -110,6 +110,7 @@ internal sealed class WidgetController : IDisposable
             Left = -32000,
             Top = -32000,
         };
+        _buttonCovers = new TaskbarButtonCovers(ShowMenuAboveTaskbarButton);
         _taskbarHost = new TaskbarHostWindow();
         _taskbarHost.CloseRequested += ExitApplicationFromTaskbarClose;
         _taskbarHost.Activated += (_, _) =>
@@ -336,10 +337,42 @@ internal sealed class WidgetController : IDisposable
             {
                 if (_disposed) return;
                 var hovered = _buttonCovers.Update(buttons, cursor);
-                if (hovered is not null) ShowHoverCardAt(hovered.Rect, hovered.Dpi);
+                if (hovered is not null && !_trayMenu.Visible) ShowHoverCardAt(hovered.Rect, hovered.Dpi);
                 else HideHoverCard();
             },
             DispatcherPriority.Normal);
+    }
+
+    // トレイアイコンと同じメニューを、タスクバーのボタンの真上に中央揃えで出す。
+    private void ShowMenuAboveTaskbarButton(IntPtr coverHwnd, NativeMethods.Rect buttonRect)
+    {
+        if (_disposed) return;
+        HideHoverCard();
+        // 前面にしておかないと、メニューの外をクリックしても閉じない。
+        var previous = NativeMethods.GetForegroundWindow();
+        NativeMethods.SetForegroundWindow(coverHwnd);
+
+        void RestoreForeground(object? sender, WinForms.ToolStripDropDownClosedEventArgs e)
+        {
+            _trayMenu.Closed -= RestoreForeground;
+            // メニューの操作が別のウィンドウを前面にしたときは、そのままにする。
+            _app.Dispatcher.BeginInvoke(
+                () =>
+                {
+                    if (NativeMethods.GetForegroundWindow() == coverHwnd) NativeMethods.SetForegroundWindow(previous);
+                },
+                DispatcherPriority.ApplicationIdle);
+        }
+        _trayMenu.Closed += RestoreForeground;
+
+        var center = buttonRect.Left + (buttonRect.Width / 2);
+        _trayMenu.Show(new Drawing.Point(center, buttonRect.Top), WinForms.ToolStripDropDownDirection.AboveRight);
+        // 画面ごとの DPI で大きさが変わるため、表示後の実寸で位置を決める。
+        var bounds = WinForms.Screen.FromPoint(new Drawing.Point(center, buttonRect.Top)).Bounds;
+        var gap = _trayMenu.DeviceDpi / 24;
+        _trayMenu.Location = new Drawing.Point(
+            Math.Clamp(center - (_trayMenu.Width / 2), bounds.Left, Math.Max(bounds.Left, bounds.Right - _trayMenu.Width)),
+            Math.Max(bounds.Top, buttonRect.Top - _trayMenu.Height - gap));
     }
 
     private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)

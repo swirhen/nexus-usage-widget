@@ -85,6 +85,17 @@ internal static class NativeMethods
         mouse_event(down ? flag : flag << 1, 0, 0, 0, UIntPtr.Zero);
     }
 
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
+
+    // 左右の Shift キーを離したことにする。
+    public static void ReleaseShiftKeys()
+    {
+        const uint keyUp = 0x0002;
+        keybd_event(0xA0, 0, keyUp, UIntPtr.Zero);
+        keybd_event(0xA1, 0, keyUp, UIntPtr.Zero);
+    }
+
     // カーソルを動かさずに、マウス移動の通知だけを起こす。
     public static void SendMouseNudge()
     {

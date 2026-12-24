@@ -10,7 +10,7 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>NexusUsageWidget</AssemblyName>
     <RootNamespace>NexusUsageWidget</RootNamespace>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
