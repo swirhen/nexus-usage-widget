@@ -70,6 +70,31 @@ Fireworks のロゴは次の公式素材を使っています。
 
 終了するときは、トレイアイコンをホイールクリックします。
 
+## インストーラー
+
+Inno Setup 6 でインストーラーをビルドします。
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
+  -o dist
+
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\installer\NexusUsageWidget.iss
+```
+
+出力先は `installer\Output\NexusUsageWidget-Setup-<version>.exe` です。
+
+インストーラーは次の処理を行います。
+
+- `%LOCALAPPDATA%\Programs\Nexus Usage Widget` へユーザー単位でインストール
+- スタートメニューにショートカットを作成
+- 任意でデスクトップにショートカットを作成
+- 任意でサインイン時の自動起動を登録
+- インストール完了後にアプリを起動し、実行中タスクバーボタンとトレイアイコンを登録
+- Windows の設定にアンインストーラーを登録
+
+Windows 11 はインストーラーからサードパーティアプリをタスクバーへピン留めする正式な方法を提供していません。そのため、アプリ起動時に実行中タスクバーボタンとトレイアイコンを自動登録します。固定のピン留めを残したい場合は、実行中のタスクバーボタンを右クリックして「タスクバーにピン留めする」を選びます。
+
 ## ビルドと発行
 
 ```powershell

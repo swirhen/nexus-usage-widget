@@ -73,9 +73,35 @@ To start automatically at sign-in, create a shortcut to `NexusUsageWidget.exe` i
 
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`
 
+## Installer
+
+Build the installer with Inno Setup 6:
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
+  -o dist
+
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" .\installer\NexusUsageWidget.iss
+```
+
+The installer is written to `installer\Output\NexusUsageWidget-Setup-<version>.exe`.
+
+The installer:
+
+- installs per user into `%LOCALAPPDATA%\Programs\Nexus Usage Widget`
+- creates a Start Menu shortcut
+- optionally creates a desktop shortcut
+- optionally registers the app to start at sign-in
+- launches the app after installation so the running taskbar button and tray icon register immediately
+- registers an uninstaller in Windows Settings
+
+Windows 11 does not provide a supported way for installers to pin a third-party app to the taskbar. The app therefore registers its own running taskbar button and tray icon on startup. To keep a permanent pinned icon, right-click the running taskbar button and choose Pin to taskbar.
+
 ## Taskbar and tray notes
 
 - The notification-area icon is registered with Windows and updates with the usage percentage.
+- On first run the app marks its own Windows 11 notification icon as promoted so it appears on the taskbar instead of staying in the overflow.
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
 - Closing the taskbar button from its context menu is ignored while the app is running so the resident host is not lost. To exit the app, middle-click the tray icon.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.

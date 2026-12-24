@@ -14,7 +14,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget");
+        NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget.Desktop");
         using var mutex = new Mutex(true, @"Local\NexusUsageWidget.SingleInstance", out var createdNew);
         if (!createdNew) return 0;
 
@@ -66,6 +66,7 @@ internal sealed class WidgetController : IDisposable
     private bool _isCardOpen;
     private bool _handlingTaskbarClick;
     private bool _suppressTaskbarActivation;
+    private bool _trayPromotionDone;
     private DateTime _lastTaskbarActivationUtc = DateTime.MinValue;
     private int _lastX = int.MinValue;
     private int _lastY = int.MinValue;
@@ -224,6 +225,8 @@ internal sealed class WidgetController : IDisposable
         {
             try
             {
+                if (!_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
+
                 if (_isOpen)
                 {
                     var now = DateTimeOffset.UtcNow;
@@ -266,6 +269,35 @@ internal sealed class WidgetController : IDisposable
                 break;
             }
         }
+    }
+
+    private static bool EnsureTrayIconPromoted()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return false;
+            using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Control Panel\NotifyIconSettings",
+                writable: false);
+            if (root is null) return false;
+            foreach (var name in root.GetSubKeyNames())
+            {
+                using var key = root.OpenSubKey(name, writable: true);
+                if (key is null) continue;
+                var path = key.GetValue("ExecutablePath") as string;
+                if (!string.Equals(path, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                if (key.GetValue("IsPromoted") is int promoted && promoted == 1) return true;
+                key.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                Log.Write("tray icon promoted");
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("tray promotion error: " + ex.Message);
+        }
+        return false;
     }
 
     private async Task RefreshAsync()
