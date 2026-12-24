@@ -43,13 +43,13 @@ internal sealed class TaskbarHostWindow : Window
 
     public void SetIcon(Drawing.Icon icon)
     {
-        if (_handle == IntPtr.Zero) _handle = new WindowInteropHelper(this).EnsureHandle();
         var source = Imaging.CreateBitmapSourceFromHIcon(
             icon.Handle,
             Int32Rect.Empty,
             BitmapSizeOptions.FromEmptyOptions());
         source.Freeze();
         Icon = source;
+        if (_handle == IntPtr.Zero) _handle = new WindowInteropHelper(this).EnsureHandle();
         NativeMethods.SendMessage(
             _handle,
             NativeMethods.WmSetIcon,
