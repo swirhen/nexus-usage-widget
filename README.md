@@ -67,11 +67,8 @@ The published executable is `dist\NexusUsageWidget.exe`.
 ## Run
 
 ```powershell
-# Start in the tray with the circular widget closed
+# Start with the circular widget on (visible while Codex is in the foreground)
 .\dist\NexusUsageWidget.exe
-
-# Start with the circular widget open (useful for testing)
-.\dist\NexusUsageWidget.exe --open
 ```
 
 To start automatically at sign-in, create a shortcut to `NexusUsageWidget.exe` in:
@@ -140,7 +137,7 @@ The palette was sampled from the Nexus dark-mode page.
 
 - Log file: `%LOCALAPPDATA%\NexusUsageWidget\widget.log`
 - Check sign-in and key expiry with `nexus status`.
-- If the widget does not appear, make sure the Codex window is in the foreground and the tray icon has been opened.
+- If the widget does not appear, make sure the Codex window is in the foreground and the widget has not been hidden from the tray icon.
 - Composer detection depends on the current Codex desktop UI Automation structure (`ProseMirror` edit control). A future Codex update may require adjusting the detection logic.
 
 ## License and disclaimer

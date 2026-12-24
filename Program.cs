@@ -12,7 +12,7 @@ namespace NexusUsageWidget;
 internal static class Program
 {
     [STAThread]
-    private static int Main(string[] args)
+    private static int Main()
     {
         NativeMethods.SetProcessDpiAwarenessContext(new IntPtr(-4));
         NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget.Desktop");
@@ -23,7 +23,7 @@ internal static class Program
         {
             ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown,
         };
-        var controller = new WidgetController(app, args.Contains("--open", StringComparer.OrdinalIgnoreCase));
+        var controller = new WidgetController(app);
         controller.Start();
         try
         {
@@ -63,12 +63,12 @@ internal sealed class WidgetController : IDisposable
     private readonly WinForms.ToolStripMenuItem _trayExitItem;
     private Drawing.Icon _trayIcon;
     private Drawing.Icon? _taskbarIcon;
-    private readonly bool _startOpen;
 
     private IntPtr _widgetHwnd;
     private IntPtr _detailCardHwnd;
     private IntPtr _hoverCardHwnd;
-    private volatile bool _isOpen;
+    // 起動時から円形ウィジェットを表示する。
+    private volatile bool _isOpen = true;
     private volatile bool _disposed;
     private bool _widgetShown;
     private bool _detailCardShown;
@@ -91,10 +91,9 @@ internal sealed class WidgetController : IDisposable
     private string? _lastError;
     private DateTimeOffset _lastFetchAt = DateTimeOffset.MinValue;
 
-    public WidgetController(System.Windows.Application app, bool startOpen)
+    public WidgetController(System.Windows.Application app)
     {
         _app = app;
-        _startOpen = startOpen;
 
         _widget = new WidgetWindow
         {
@@ -190,7 +189,7 @@ internal sealed class WidgetController : IDisposable
         _taskbarIcon = CreateRingIcon(48, null, false);
         _taskbarHost.SetIcon(_taskbarIcon);
         _taskbarHost.Show();
-        Log.Write("started; hwnd=" + _widgetHwnd + " open=" + _startOpen);
+        Log.Write("started; hwnd=" + _widgetHwnd + " open=" + _isOpen);
         _ = Task.Run(() => RunLoopAsync(_cancellation.Token));
 
         _app.Dispatcher.BeginInvoke(
@@ -204,11 +203,6 @@ internal sealed class WidgetController : IDisposable
                     NativeMethods.SwitchToThisWindow(_taskbarHost.Handle, true);
                     NativeMethods.SetForegroundWindow(_taskbarHost.Handle);
                     await Task.Delay(450);
-                    if (_startOpen)
-                    {
-                        _isOpen = true;
-                        _ = RefreshAsync();
-                    }
                     BringCodexToForeground();
                     await Task.Delay(250);
                     if (!_disposed) BringCodexToForeground();
