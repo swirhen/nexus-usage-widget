@@ -14,6 +14,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget");
         using var mutex = new Mutex(true, @"Local\NexusUsageWidget.SingleInstance", out var createdNew);
         if (!createdNew) return 0;
 
