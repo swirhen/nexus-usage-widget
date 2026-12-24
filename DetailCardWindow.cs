@@ -17,7 +17,8 @@ namespace NexusUsageWidget;
 internal sealed class DetailCardWindow : Window
 {
     public const double CardWidthDip = 312;
-    public const double CardHeightDip = 300;
+    // 通常の表示がちょうど収まる高さ。
+    public const double CardHeightDip = 280;
     public const double ShadowMarginDip = 10;
 
     private static readonly Brush SurfaceBrush = Frozen(0x25, 0x11, 0x1A);
@@ -47,6 +48,9 @@ internal sealed class DetailCardWindow : Window
     private readonly TextBlock _periodText;
     private double _localPercent;
     private double _officialPercent;
+
+    // 表示中の内容に必要な高さ。長いエラー文のときだけ CardHeightDip より大きくなる。
+    public double ContentHeightDip { get; private set; } = CardHeightDip;
 
     public DetailCardWindow()
     {
@@ -250,6 +254,7 @@ internal sealed class DetailCardWindow : Window
         _officialDetailText.Text = "取得中";
         _resetText.Text = "–";
         _periodText.Text = "集計期間: –";
+        UpdateContentHeight();
     }
 
     public void SetUsage(UsageData data)
@@ -303,6 +308,7 @@ internal sealed class DetailCardWindow : Window
         _periodText.Text = start is not null && end is not null
             ? "集計期間: " + start + " 〜 " + end
             : "集計期間は API 応答に含まれていません。";
+        UpdateContentHeight();
     }
 
     public void SetError(string message)
@@ -318,6 +324,17 @@ internal sealed class DetailCardWindow : Window
         _officialValueText.Foreground = DangerText;
         _resetText.Text = "–";
         _periodText.Text = message;
+        UpdateContentHeight();
+    }
+
+    private void UpdateContentHeight()
+    {
+        if (Content is not FrameworkElement root) return;
+        root.Measure(new System.Windows.Size(CardWidthDip, double.PositiveInfinity));
+        ContentHeightDip = Math.Max(CardHeightDip, Math.Ceiling(root.DesiredSize.Height));
+        // 測るために変えた制約を、次のレイアウトで実際の大きさに戻す。
+        root.InvalidateMeasure();
+        InvalidateMeasure();
     }
 
     private void SetBar(

@@ -6,6 +6,7 @@ namespace NexusUsageWidget;
 
 internal static class NativeMethods
 {
+    public delegate IntPtr LowLevelMouseProc(int code, IntPtr message, IntPtr data);
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     public static readonly IntPtr HwndTopmost = new(-1);
@@ -72,28 +73,36 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 
-    // 現在のカーソル位置でマウスボタンの操作を送る。
-    public static void SendMouseButton(bool rightButton, bool down)
-    {
-        const int smSwapButton = 23;
-        const uint leftDown = 0x0002;
-        const uint rightDown = 0x0008;
-        // 送る値は物理ボタンなので、左右を入れ替える設定なら逆にする。
-        var physicalRight = rightButton != (GetSystemMetrics(smSwapButton) != 0);
-        var flag = physicalRight ? rightDown : leftDown;
-        // 離す操作の値は、押す操作の 2 倍になっている。
-        mouse_event(down ? flag : flag << 1, 0, 0, 0, UIntPtr.Zero);
-    }
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int hookId, LowLevelMouseProc callback, IntPtr module, uint threadId);
 
     [DllImport("user32.dll")]
-    private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnhookWindowsHookEx(IntPtr hook);
 
-    // 左右の Shift キーを離したことにする。
-    public static void ReleaseShiftKeys()
+    [DllImport("user32.dll")]
+    public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr GetModuleHandle(string? moduleName);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
+
+    public static bool IsKeyDown(int virtualKey) => (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+
+    // 左・右・中・拡張ボタンのどれかが押されているか。
+    public static bool IsAnyMouseButtonDown() =>
+        IsKeyDown(0x01) || IsKeyDown(0x02) || IsKeyDown(0x04) || IsKeyDown(0x05) || IsKeyDown(0x06);
+
+    // 現在のカーソル位置で右クリックする。
+    public static void SendRightClick()
     {
-        const uint keyUp = 0x0002;
-        keybd_event(0xA0, 0, keyUp, UIntPtr.Zero);
-        keybd_event(0xA1, 0, keyUp, UIntPtr.Zero);
+        const int smSwapButton = 23;
+        var down = GetSystemMetrics(smSwapButton) != 0 ? 0x0002u : 0x0008u;
+        mouse_event(down, 0, 0, 0, UIntPtr.Zero);
+        // 離す操作の値は、押す操作の 2 倍になっている。
+        mouse_event(down << 1, 0, 0, 0, UIntPtr.Zero);
     }
 
     // カーソルを動かさずに、マウス移動の通知だけを起こす。

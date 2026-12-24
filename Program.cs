@@ -11,13 +11,26 @@ namespace NexusUsageWidget;
 
 internal static class Program
 {
+    // 標準の右クリックメニューの「アイコンを並べ替える」から渡される引数。
+    public const string ReorderArgument = "--reorder-icons";
+    public const string ReorderEventName = @"Local\NexusUsageWidget.ReorderIcons";
+
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         NativeMethods.SetProcessDpiAwarenessContext(new IntPtr(-4));
         NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget.Desktop");
         using var mutex = new Mutex(true, @"Local\NexusUsageWidget.SingleInstance", out var createdNew);
-        if (!createdNew) return 0;
+        var reorder = args.Contains(ReorderArgument);
+        if (!createdNew)
+        {
+            // 起動中のアプリに伝えて、自分は終了する。
+            if (reorder && EventWaitHandle.TryOpenExisting(ReorderEventName, out var request))
+            {
+                using (request) request.Set();
+            }
+            return 0;
+        }
 
         var app = new System.Windows.Application
         {
@@ -25,6 +38,7 @@ internal static class Program
         };
         var controller = new WidgetController(app);
         controller.Start();
+        if (reorder) controller.StartReordering();
         try
         {
             app.Run();
@@ -45,6 +59,7 @@ internal sealed class WidgetController : IDisposable
     private const double MarginDip = 8;
     private const double GapDip = 24;
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ReorderDuration = TimeSpan.FromSeconds(30);
 
     private readonly System.Windows.Application _app;
     private readonly WidgetWindow _widget;
@@ -53,6 +68,8 @@ internal sealed class WidgetController : IDisposable
     private readonly TaskbarHostWindow _taskbarHost;
     private readonly TaskbarButtonLocator _buttonLocator = new();
     private readonly TaskbarButtonCovers _buttonCovers;
+    private readonly EventWaitHandle _reorderRequest = new(false, EventResetMode.AutoReset, Program.ReorderEventName);
+    private readonly RegisteredWaitHandle _reorderWait;
     private readonly UsageService _usageService = new();
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -110,19 +127,20 @@ internal sealed class WidgetController : IDisposable
             Left = -32000,
             Top = -32000,
         };
-        _buttonCovers = new TaskbarButtonCovers(ShowMenuAboveTaskbarButton);
+        _buttonCovers = new TaskbarButtonCovers();
         _taskbarHost = new TaskbarHostWindow();
         _taskbarHost.CloseRequested += ExitApplicationFromTaskbarClose;
         _taskbarHost.Activated += (_, _) =>
         {
             var now = DateTime.UtcNow;
             if (_disposed || _handlingTaskbarClick || _suppressTaskbarActivation ||
-                now - _lastTaskbarActivationUtc < TimeSpan.FromSeconds(3))
+                now - _lastTaskbarActivationUtc < TimeSpan.FromMilliseconds(300))
             {
                 return;
             }
             _lastTaskbarActivationUtc = now;
             _handlingTaskbarClick = true;
+            var previous = _buttonCovers.ForegroundBeforeClick;
             _app.Dispatcher.BeginInvoke(
                 new Action(async () =>
                 {
@@ -131,11 +149,11 @@ internal sealed class WidgetController : IDisposable
                         await Task.Delay(120);
                         if (_disposed) return;
                         Log.Write("taskbar button left-click ignored");
-                        BringCodexToForeground();
+                        RestoreForegroundAfterClick(previous);
                         await Task.Delay(120);
                         if (!_disposed)
                         {
-                            BringCodexToForeground();
+                            RestoreForegroundAfterClick(previous);
                         }
                     }
                     finally
@@ -182,6 +200,12 @@ internal sealed class WidgetController : IDisposable
                 ToggleOpen();
             }
         };
+        _reorderWait = ThreadPool.RegisterWaitForSingleObject(
+            _reorderRequest,
+            (_, _) => StartReordering(),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
     }
 
     public void Start()
@@ -190,6 +214,7 @@ internal sealed class WidgetController : IDisposable
         _taskbarIcon = CreateRingIcon(48, null, false);
         _taskbarHost.SetIcon(_taskbarIcon);
         _taskbarHost.Show();
+        RegisterJumpList();
         Log.Write("started; hwnd=" + _widgetHwnd + " open=" + _isOpen);
         _ = Task.Run(() => RunLoopAsync(_cancellation.Token));
 
@@ -332,47 +357,58 @@ internal sealed class WidgetController : IDisposable
         _cursorNearTaskbar = cursor.Y >= bounds.Bottom - 180;
         var buttons = _buttonLocator.Locate(_cursorNearTaskbar);
 
+        var hovered = _buttonCovers.Update(buttons, cursor);
         _app.Dispatcher.Invoke(
             () =>
             {
                 if (_disposed) return;
-                var hovered = _buttonCovers.Update(buttons, cursor);
                 if (hovered is not null && !_trayMenu.Visible) ShowHoverCardAt(hovered.Rect, hovered.Dpi);
                 else HideHoverCard();
             },
             DispatcherPriority.Normal);
     }
 
-    // トレイアイコンと同じメニューを、タスクバーのボタンの真上に中央揃えで出す。
-    private void ShowMenuAboveTaskbarButton(IntPtr coverHwnd, NativeMethods.Rect buttonRect)
+    // タスクバーの標準の右クリックメニューに、アイコンの並べ替えを加える。
+    private static void RegisterJumpList()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return;
+            var jumpList = new System.Windows.Shell.JumpList();
+            jumpList.JumpItems.Add(new System.Windows.Shell.JumpTask
+            {
+                Title = "アイコンを並べ替える",
+                Description = "30秒間、タスクバーのアイコンをドラッグで動かせるようにします",
+                ApplicationPath = exe,
+                Arguments = Program.ReorderArgument,
+                IconResourcePath = exe,
+            });
+            jumpList.Apply();
+            Log.Write("jump list registered");
+        }
+        catch (Exception ex)
+        {
+            Log.Write("jump list error: " + ex.Message);
+        }
+    }
+
+    // カバーがあるとボタンをドラッグできないため、しばらく取り除く。
+    public void StartReordering()
     {
         if (_disposed) return;
-        HideHoverCard();
-        // 前面にしておかないと、メニューの外をクリックしても閉じない。
-        var previous = NativeMethods.GetForegroundWindow();
-        NativeMethods.SetForegroundWindow(coverHwnd);
-
-        void RestoreForeground(object? sender, WinForms.ToolStripDropDownClosedEventArgs e)
+        _buttonCovers.Pause(ReorderDuration);
+        Log.Write("reordering started");
+        _app.Dispatcher.BeginInvoke(() =>
         {
-            _trayMenu.Closed -= RestoreForeground;
-            // メニューの操作が別のウィンドウを前面にしたときは、そのままにする。
-            _app.Dispatcher.BeginInvoke(
-                () =>
-                {
-                    if (NativeMethods.GetForegroundWindow() == coverHwnd) NativeMethods.SetForegroundWindow(previous);
-                },
-                DispatcherPriority.ApplicationIdle);
-        }
-        _trayMenu.Closed += RestoreForeground;
-
-        var center = buttonRect.Left + (buttonRect.Width / 2);
-        _trayMenu.Show(new Drawing.Point(center, buttonRect.Top), WinForms.ToolStripDropDownDirection.AboveRight);
-        // 画面ごとの DPI で大きさが変わるため、表示後の実寸で位置を決める。
-        var bounds = WinForms.Screen.FromPoint(new Drawing.Point(center, buttonRect.Top)).Bounds;
-        var gap = _trayMenu.DeviceDpi / 24;
-        _trayMenu.Location = new Drawing.Point(
-            Math.Clamp(center - (_trayMenu.Width / 2), bounds.Left, Math.Max(bounds.Left, bounds.Right - _trayMenu.Width)),
-            Math.Max(bounds.Top, buttonRect.Top - _trayMenu.Height - gap));
+            if (_disposed) return;
+            HideHoverCard();
+            _tray.ShowBalloonTip(
+                3000,
+                "アイコンを並べ替えられます",
+                "30秒以内に、タスクバーのアイコンをドラッグしてください。",
+                WinForms.ToolTipIcon.None);
+        });
     }
 
     private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)
@@ -382,7 +418,7 @@ internal sealed class WidgetController : IDisposable
         _hoverCardDpi = dpi;
         var scale = dpi / 96.0;
         var cardWidth = (int)Math.Round(DetailCardWindow.CardWidthDip * scale);
-        var cardHeight = (int)Math.Round(DetailCardWindow.CardHeightDip * scale);
+        var cardHeight = (int)Math.Round(_hoverCard.ContentHeightDip * scale);
         var gap = (int)Math.Round(2 * scale);
         var x = buttonRect.Left + (buttonRect.Width / 2) - (cardWidth / 2);
         var y = buttonRect.Top - cardHeight - gap;
@@ -561,7 +597,7 @@ internal sealed class WidgetController : IDisposable
     {
         var scale = anchor.Dpi / 96.0;
         var cardWidth = (int)Math.Round(DetailCardWindow.CardWidthDip * scale);
-        var cardHeight = (int)Math.Round(DetailCardWindow.CardHeightDip * scale);
+        var cardHeight = (int)Math.Round(_detailCard.ContentHeightDip * scale);
         var cardMargin = (int)Math.Round(DetailCardWindow.ShadowMarginDip * scale);
         var gap = (int)Math.Round(14 * scale);
 
@@ -756,6 +792,17 @@ internal sealed class WidgetController : IDisposable
         return IntPtr.Zero;
     }
 
+    // クリック前のウィンドウへ前面を戻す。分からないときは Codex を前面にする。
+    private void RestoreForegroundAfterClick(IntPtr previous)
+    {
+        if (previous != IntPtr.Zero && previous != _taskbarHost.Handle &&
+            NativeMethods.IsWindowVisible(previous) && NativeMethods.SetForegroundWindow(previous))
+        {
+            return;
+        }
+        BringCodexToForeground();
+    }
+
     private static bool BringCodexToForeground()
     {
         var hwnd = FindCodexWindow();
@@ -906,6 +953,8 @@ internal sealed class WidgetController : IDisposable
         _tray.Visible = false;
         _tray.Dispose();
         _trayMenu.Dispose();
+        _reorderWait.Unregister(null);
+        _reorderRequest.Dispose();
         _buttonCovers.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();

@@ -24,6 +24,8 @@ internal sealed class TaskbarButtonLocator
 
     public IReadOnlyList<TaskbarButtonInfo> Locate(bool cursorNearTaskbar)
     {
+        // ドラッグ中に問い合わせると、タスクバーの動きが鈍くなる。
+        if (NativeMethods.IsAnyMouseButtonDown()) return _last;
         if (!cursorNearTaskbar && _lastLocate != 0 && Stopwatch.GetElapsedTime(_lastLocate) < IdleInterval)
         {
             return _last;
@@ -120,14 +122,85 @@ internal sealed class TaskbarButtonLocator
 }
 
 // タスクバーのボタンの真上に透明なウィンドウを重ね、Explorer にホバーを検知させない。
-// 標準プレビューは後から隠すのではなく、そもそも作られなくなる。UI スレッドから使う。
-internal sealed class TaskbarButtonCovers(Action<IntPtr, NativeMethods.Rect> showMenu) : IDisposable
+// 標準プレビューは後から隠すのではなく、そもそも作られなくなる。
+// 詳細カードの描画でマウスの反応が遅れないよう、カバーとマウスの監視は専用スレッドで動かす。
+// ボタンを押した瞬間にカバーを外すので、クリックやドラッグは本物の操作がそのままタスクバーに届く。
+internal sealed class TaskbarButtonCovers : IDisposable
 {
-    private readonly Dictionary<IntPtr, CoverForm> _covers = new();
+    private const int WhMouseLl = 14;
+    private const int WmLeftButtonDown = 0x0201;
+    private const int WmMiddleButtonDown = 0x0207;
+    private const int WmXButtonDown = 0x020B;
 
-    // カバーの位置を合わせ、カーソルがカバー上にあるボタンを返す。
+    private readonly NativeMethods.LowLevelMouseProc _mouseCallback;
+    private readonly Dictionary<IntPtr, CoverForm> _covers = new();
+    private WinForms.Control _dispatcher = null!;
+    private IntPtr _mouseHook;
+    private IntPtr _foregroundBeforeClick;
+    private long _clickedAt;
+    private long _pausedUntil;
+
+    public TaskbarButtonCovers()
+    {
+        _mouseCallback = OnMouseEvent;
+        using var ready = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            NativeMethods.SetThreadDpiAwarenessContext(new IntPtr(-4));
+            _dispatcher = new WinForms.Control();
+            _ = _dispatcher.Handle;
+            ready.Set();
+            WinForms.Application.Run();
+        })
+        {
+            IsBackground = true,
+            Name = "taskbar button covers",
+            Priority = ThreadPriority.AboveNormal,
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        ready.Wait();
+    }
+
+    // 直前のクリックの前に前面だったウィンドウ。クリック以外で前面になったときは 0 を返す。
+    public IntPtr ForegroundBeforeClick =>
+        Environment.TickCount64 - Volatile.Read(ref _clickedAt) < 2000 ? _foregroundBeforeClick : IntPtr.Zero;
+
+    // 指定した時間だけカバーを取り除く。次の Update で反映される。
+    public void Pause(TimeSpan duration) =>
+        Volatile.Write(ref _pausedUntil, Environment.TickCount64 + (long)duration.TotalMilliseconds);
+
+    // カバーの位置を合わせ、詳細カードを出すボタンを返す。
     public TaskbarButtonInfo? Update(IReadOnlyList<TaskbarButtonInfo> buttons, NativeMethods.Point cursor)
     {
+        try
+        {
+            return _dispatcher.Invoke(() => UpdateCore(buttons, cursor));
+        }
+        catch (InvalidOperationException)
+        {
+            // 終了処理でスレッドが先に終わった。
+            return null;
+        }
+    }
+
+    private TaskbarButtonInfo? UpdateCore(IReadOnlyList<TaskbarButtonInfo> buttons, NativeMethods.Point cursor)
+    {
+        var now = Environment.TickCount64;
+        var pausedUntil = Volatile.Read(ref _pausedUntil);
+        if (now < pausedUntil)
+        {
+            // ドラッグの途中で時間が切れても、ボタンを離すまでカバーを戻さない。
+            if (NativeMethods.IsAnyMouseButtonDown())
+            {
+                Interlocked.CompareExchange(ref _pausedUntil, Math.Max(pausedUntil, now + 1000), pausedUntil);
+            }
+            RemoveMouseHook();
+            foreach (var cover in _covers.Values) cover.Dispose();
+            _covers.Clear();
+            return null;
+        }
+
         foreach (var taskbar in _covers.Keys.Where(key => buttons.All(button => button.Taskbar != key)).ToList())
         {
             _covers[taskbar].Dispose();
@@ -135,42 +208,98 @@ internal sealed class TaskbarButtonCovers(Action<IntPtr, NativeMethods.Rect> sho
         }
 
         TaskbarButtonInfo? hovered = null;
+        var overCover = false;
         foreach (var button in buttons)
         {
             if (!_covers.TryGetValue(button.Taskbar, out var cover))
             {
-                cover = new CoverForm(showMenu);
+                cover = new CoverForm(InstallMouseHook);
                 _covers[button.Taskbar] = cover;
                 Log.Write("taskbar button cover added: taskbar=" + button.Taskbar);
             }
             cover.Place(button, cursor);
             // 全画面アプリなどに隠れているときは、カバーにカーソルが届かないので対象外になる。
-            if (NativeMethods.WindowFromPoint(cursor) == cover.Handle) hovered = button;
+            if (!cover.IsUnder(cursor)) continue;
+            overCover = true;
+            if (!cover.CardBlocked) hovered = button;
         }
+
+        // マウスの監視は、カーソルがカバー上にある間だけ行う。
+        if (overCover) InstallMouseHook();
+        else RemoveMouseHook();
         return hovered;
     }
 
     public void Dispose()
     {
-        foreach (var cover in _covers.Values) cover.Dispose();
-        _covers.Clear();
+        if (_dispatcher.IsDisposed) return;
+        _dispatcher.Invoke(() =>
+        {
+            RemoveMouseHook();
+            foreach (var cover in _covers.Values) cover.Dispose();
+            _covers.Clear();
+            _dispatcher.Dispose();
+            WinForms.Application.ExitThread();
+        });
+    }
+
+    private void InstallMouseHook()
+    {
+        if (_mouseHook != IntPtr.Zero) return;
+        _mouseHook = NativeMethods.SetWindowsHookEx(
+            WhMouseLl,
+            _mouseCallback,
+            NativeMethods.GetModuleHandle(null),
+            0);
+        if (_mouseHook == IntPtr.Zero)
+        {
+            Log.Write("mouse hook failed: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        }
+    }
+
+    private void RemoveMouseHook()
+    {
+        if (_mouseHook == IntPtr.Zero) return;
+        NativeMethods.UnhookWindowsHookEx(_mouseHook);
+        _mouseHook = IntPtr.Zero;
+    }
+
+    // 押下がウィンドウへ配られる前に呼ばれる。ここでカバーを外すと、押下はタスクバーに届く。
+    private IntPtr OnMouseEvent(int code, IntPtr message, IntPtr data)
+    {
+        if (code >= 0 && message.ToInt32() is WmLeftButtonDown or WmMiddleButtonDown or WmXButtonDown)
+        {
+            var point = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeMethods.Point>(data);
+            var cover = _covers.Values.FirstOrDefault(item => item.IsUnder(point));
+            if (cover is not null)
+            {
+                _foregroundBeforeClick = NativeMethods.GetForegroundWindow();
+                Volatile.Write(ref _clickedAt, Environment.TickCount64);
+                cover.StepAside();
+                // ドラッグ中のマウス移動を中継しないよう、すぐに監視をやめる。
+                _dispatcher.BeginInvoke(RemoveMouseHook);
+            }
+        }
+        return NativeMethods.CallNextHookEx(_mouseHook, code, message, data);
     }
 
     private sealed class CoverForm : WinForms.Form
     {
         private const int WmMouseActivate = 0x0021;
         private const int MaNoActivate = 3;
+        private const int ResumeDelayMs = 400;
 
-        private readonly Action<IntPtr, NativeMethods.Rect> _showMenu;
+        private readonly Action _mouseEntered;
         private NativeMethods.Rect _rect;
-        private Drawing.Point _leftDownAt;
-        private bool _leftDown;
-        private bool _dragPending;
         private bool _suspended;
+        private long _resumeAt;
 
-        public CoverForm(Action<IntPtr, NativeMethods.Rect> showMenu)
+        // 標準メニューを開いた後、カーソルが離れるまで詳細カードを重ねない。
+        public bool CardBlocked { get; private set; }
+
+        public CoverForm(Action mouseEntered)
         {
-            _showMenu = showMenu;
+            _mouseEntered = mouseEntered;
             FormBorderStyle = WinForms.FormBorderStyle.None;
             StartPosition = WinForms.FormStartPosition.Manual;
             AutoScaleMode = WinForms.AutoScaleMode.None;
@@ -190,13 +319,29 @@ internal sealed class TaskbarButtonCovers(Action<IntPtr, NativeMethods.Rect> sho
             }
         }
 
+        public bool IsUnder(NativeMethods.Point point) => NativeMethods.WindowFromPoint(point) == Handle;
+
+        // カバーを外して、操作をタスクバーに任せる。ボタンを離してしばらくすると Place で戻る。
+        public void StepAside()
+        {
+            _suspended = true;
+            _resumeAt = Environment.TickCount64 + ResumeDelayMs;
+            NativeMethods.ShowWindow(Handle, NativeMethods.SwHide);
+        }
+
         public void Place(TaskbarButtonInfo button, NativeMethods.Point cursor)
         {
             _rect = button.Rect;
+            if (!Contains(cursor)) CardBlocked = false;
             if (_suspended)
             {
-                // 渡したクリックの操作が終わり、カーソルがボタンから離れるまで戻さない。
-                if (Contains(cursor) || WinForms.Control.MouseButtons != WinForms.MouseButtons.None) return;
+                var now = Environment.TickCount64;
+                if (NativeMethods.IsAnyMouseButtonDown())
+                {
+                    _resumeAt = Math.Max(_resumeAt, now + ResumeDelayMs);
+                    return;
+                }
+                if (now < _resumeAt) return;
                 _suspended = false;
             }
 
@@ -231,63 +376,24 @@ internal sealed class TaskbarButtonCovers(Action<IntPtr, NativeMethods.Rect> sho
             base.WndProc(ref m);
         }
 
-        protected override void OnMouseDown(WinForms.MouseEventArgs e)
-        {
-            // 左クリックは何もしない仕様なので、ここで止める。
-            if (e.Button == WinForms.MouseButtons.Left)
-            {
-                _leftDown = true;
-                _leftDownAt = e.Location;
-            }
-        }
-
-        protected override void OnMouseMove(WinForms.MouseEventArgs e)
-        {
-            if (!_leftDown || !ClientRectangle.Contains(e.Location)) return;
-            var threshold = WinForms.SystemInformation.DragSize;
-            if (Math.Abs(e.X - _leftDownAt.X) < threshold.Width &&
-                Math.Abs(e.Y - _leftDownAt.Y) < threshold.Height)
-            {
-                return;
-            }
-            // ボタンの並べ替えができるように、ドラッグはタスクバーへ渡す。
-            // 押したまま渡すと受け付けられないため、いったん離したことにしてから押し直す。
-            _leftDown = false;
-            _dragPending = true;
-            NativeMethods.SendMouseButton(rightButton: false, down: false);
-        }
+        // 定期確認を待たずに、カーソルが入った時点で監視を始める。
+        protected override void OnMouseEnter(EventArgs e) => _mouseEntered();
 
         protected override void OnMouseUp(WinForms.MouseEventArgs e)
         {
-            if (e.Button == WinForms.MouseButtons.Left)
-            {
-                _leftDown = false;
-                if (!_dragPending) return;
-                _dragPending = false;
-                PassToTaskbar(rightButton: false);
-            }
-            else if (e.Button == WinForms.MouseButtons.Right && ClientRectangle.Contains(e.Location))
-            {
-                // 標準メニューは、メイン画面でアイコンから離れた位置に出ることがある。
-                // 普段はアプリのメニューを出し、Shift を押しているときだけ標準メニューを開く。
-                if (ModifierKeys.HasFlag(WinForms.Keys.Shift)) PassToTaskbar(rightButton: true);
-                else _showMenu(Handle, _rect);
-            }
+            if (e.Button == WinForms.MouseButtons.Right && ClientRectangle.Contains(e.Location)) OpenNativeMenu();
         }
 
-        // カバーを隠し、下にあるタスクバーのボタンへ操作を送り直す。
-        // 右ボタンはクリック、左ボタンは押下だけを送る（離す操作は実際のマウスから届く）。
-        private async void PassToTaskbar(bool rightButton)
+        // カバーを外し、右クリックをタスクバーへ送り直して標準メニューを開く。
+        private async void OpenNativeMenu()
         {
-            _suspended = true;
-            NativeMethods.ShowWindow(Handle, NativeMethods.SwHide);
+            CardBlocked = true;
+            StepAside();
             // タスクバーがカーソルを認識してから押さないと、クリックが無視される。
             NativeMethods.SendMouseNudge();
-            // Shift を押したままだと、ピン留めなどの項目がない古いメニューになる。
-            if (rightButton) NativeMethods.ReleaseShiftKeys();
-            await Task.Delay(40);
-            NativeMethods.SendMouseButton(rightButton, down: true);
-            if (rightButton) NativeMethods.SendMouseButton(rightButton, down: false);
+            await Task.Delay(60);
+            NativeMethods.SendRightClick();
+            Log.Write("native menu requested");
         }
 
         private bool Contains(NativeMethods.Point point) =>

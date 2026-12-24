@@ -102,7 +102,7 @@ The installer:
 - launches the app after installation so the running taskbar button and tray icon register immediately
 - registers an uninstaller in Windows Settings
 
-Windows 11 does not provide a supported way for installers to pin a third-party app to the taskbar. The app therefore registers its own running taskbar button and tray icon on startup. To keep a permanent pinned icon, Shift + right-click the running taskbar button and choose Pin to taskbar.
+Windows 11 does not provide a supported way for installers to pin a third-party app to the taskbar. The app therefore registers its own running taskbar button and tray icon on startup. To keep a permanent pinned icon, right-click the running taskbar button and choose Pin to taskbar.
 
 The executable embeds the Fireworks logo as its application icon, so the pinned taskbar icon uses the Fireworks logo instead of the generic blue Windows icon.
 
@@ -113,10 +113,11 @@ The executable embeds the Fireworks logo as its application icon, so the pinned 
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
 - Hovering over the taskbar app button shows the detail card above the icon.
 - Hover detection works on every monitor's taskbar, and the card is positioned on the same monitor as the hovered button.
-- The detail card uses the target monitor's DPI: 546×525 physical pixels at 168 DPI and 390×375 at 120 DPI.
-- The native taskbar preview would overlap the detail card, so the app prevents it from appearing: a transparent window covers the taskbar button and Explorer never sees the hover. Drags are passed through to the button underneath.
-- Right-clicking the taskbar app button opens the same menu as the tray icon, directly above the button. Shift + right-click opens the native Windows menu with items such as Pin to taskbar. On the main display, the native menu may appear away from the button.
-- Choosing Close window from the taskbar button's native menu (Shift + right-click) exits the resident process. End task from the same menu and Exit from the tray icon's right-click menu also terminate it.
+- The detail card uses the target monitor's DPI: 546×490 physical pixels at 168 DPI and 390×350 at 120 DPI. It grows taller when an error message needs more lines.
+- The native taskbar preview would overlap the detail card, so the app prevents it from appearing: a transparent window covers the taskbar button and Explorer never sees the hover.
+- The button cannot be dragged while the transparent window is there. To reorder it, right-click the button and choose アイコンを並べ替える (Reorder icons). The transparent window is removed for 30 seconds so you can drag the button; the native preview appears during that time.
+- Right-clicking the taskbar app button opens the native Windows menu. On the main display, the native menu may appear away from the button.
+- Choosing Close window from the taskbar button's native menu exits the resident process. End task from the same menu and Exit from the tray icon's right-click menu also terminate it.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
 - Preview suppression depends on the taskbar button position reported by UI Automation. It may need adjustment if a Windows update changes the taskbar structure.
