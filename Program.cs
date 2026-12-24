@@ -14,6 +14,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        NativeMethods.SetProcessDpiAwarenessContext(new IntPtr(-4));
         NativeMethods.SetCurrentProcessExplicitAppUserModelID("swirhen.NexusUsageWidget.Desktop");
         using var mutex = new Mutex(true, @"Local\NexusUsageWidget.SingleInstance", out var createdNew);
         if (!createdNew) return 0;
@@ -55,6 +56,10 @@ internal sealed class WidgetController : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly WinForms.NotifyIcon _tray;
+    private readonly WinForms.ContextMenuStrip _trayMenu;
+    private readonly WinForms.ToolStripMenuItem _trayToggleItem;
+    private readonly WinForms.ToolStripMenuItem _trayRefreshItem;
+    private readonly WinForms.ToolStripMenuItem _trayExitItem;
     private Drawing.Icon _trayIcon;
     private Drawing.Icon? _taskbarIcon;
     private readonly Drawing.Icon _staticTaskbarIcon;
@@ -69,6 +74,7 @@ internal sealed class WidgetController : IDisposable
     private bool _detailCardShown;
     private bool _isCardOpen;
     private bool _hoverCardShown;
+    private uint _hoverCardDpi;
     private volatile bool _dormant;
     private bool _handlingTaskbarClick;
     private bool _suppressTaskbarActivation;
@@ -81,10 +87,6 @@ internal sealed class WidgetController : IDisposable
     private int _cardLastY = int.MinValue;
     private int _cardLastWidth = int.MinValue;
     private int _cardLastHeight = int.MinValue;
-    private int _hoverLastX = int.MinValue;
-    private int _hoverLastY = int.MinValue;
-    private int _hoverLastWidth = int.MinValue;
-    private int _hoverLastHeight = int.MinValue;
     private UsageData? _lastUsage;
     private string? _lastError;
     private DateTimeOffset _lastFetchAt = DateTimeOffset.MinValue;
@@ -161,27 +163,34 @@ internal sealed class WidgetController : IDisposable
             _ = RefreshAsync();
         };
 
-        _trayIcon = CreateRingIcon(32, null, false);
+        _trayIcon = LoadStaticTaskbarIcon();
+        _trayMenu = new WinForms.ContextMenuStrip();
+        _trayToggleItem = new WinForms.ToolStripMenuItem("表示する");
+        _trayToggleItem.Click += (_, _) => ToggleOpen();
+        _trayRefreshItem = new WinForms.ToolStripMenuItem("更新");
+        _trayRefreshItem.Click += (_, _) => _ = RefreshAsync();
+        _trayExitItem = new WinForms.ToolStripMenuItem("終了");
+        _trayExitItem.Click += (_, _) => ExitApplication();
+        _trayMenu.Items.Add(_trayToggleItem);
+        _trayMenu.Items.Add(_trayRefreshItem);
+        _trayMenu.Items.Add(new WinForms.ToolStripSeparator());
+        _trayMenu.Items.Add(_trayExitItem);
+        _trayMenu.Opening += (_, _) =>
+        {
+            _trayToggleItem.Text = _isOpen ? "非表示にする" : "表示する";
+        };
         _tray = new WinForms.NotifyIcon
         {
             Icon = _trayIcon,
             Text = "Nexus Usage",
             Visible = true,
+            ContextMenuStrip = _trayMenu,
         };
         _tray.MouseClick += (_, args) =>
         {
             if (args.Button == WinForms.MouseButtons.Left)
             {
                 ToggleOpen();
-            }
-            else if (args.Button == WinForms.MouseButtons.Right)
-            {
-                Log.Write("tray right-click refresh requested");
-                _ = RefreshAsync();
-            }
-            else if (args.Button == WinForms.MouseButtons.Middle)
-            {
-                ExitApplication();
             }
         };
     }
@@ -251,6 +260,9 @@ internal sealed class WidgetController : IDisposable
         {
             try
             {
+                // Thread-pool threads can retain a different DPI context from the UI thread.
+                // UIA bounds and cursor coordinates must be physical pixels on every monitor.
+                NativeMethods.SetThreadDpiAwarenessContext(new IntPtr(-4));
                 if (!_dormant && !_trayPromotionDone) _trayPromotionDone = EnsureTrayIconPromoted();
 
                 if (_dormant)
@@ -306,7 +318,7 @@ internal sealed class WidgetController : IDisposable
 
             try
             {
-                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_hoverCardShown ? 120 : 250, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -451,6 +463,8 @@ internal sealed class WidgetController : IDisposable
     private void ShowHoverCardAt(NativeMethods.Rect buttonRect, uint dpi)
     {
         if (_disposed || _dormant) return;
+        var dpiChanged = _hoverCardDpi != dpi;
+        _hoverCardDpi = dpi;
         var scale = dpi / 96.0;
         var cardWidth = (int)Math.Round(DetailCardWindow.CardWidthDip * scale);
         var cardHeight = (int)Math.Round(DetailCardWindow.CardHeightDip * scale);
@@ -476,13 +490,6 @@ internal sealed class WidgetController : IDisposable
             if (_lastError is not null) _hoverCard.SetError(_lastError);
             else if (_lastUsage is not null) _hoverCard.SetUsage(_lastUsage);
             else _hoverCard.SetLoading();
-            _hoverLastX = int.MinValue;
-        }
-
-        if (x == _hoverLastX && y == _hoverLastY &&
-            cardWidth == _hoverLastWidth && cardHeight == _hoverLastHeight)
-        {
-            return;
         }
 
         NativeMethods.SetWindowPos(
@@ -493,10 +500,31 @@ internal sealed class WidgetController : IDisposable
             cardWidth,
             cardHeight,
             NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
-        _hoverLastX = x;
-        _hoverLastY = y;
-        _hoverLastWidth = cardWidth;
-        _hoverLastHeight = cardHeight;
+        NativeMethods.GetWindowRect(_hoverCardHwnd, out var actual);
+        if (actual.Width != cardWidth || actual.Height != cardHeight)
+        {
+            // WPF can apply the old monitor's DPI once while handling WM_DPICHANGED.
+            // Reapply the physical size before the card is presented to avoid a tiny frame.
+            NativeMethods.SetWindowPos(
+                _hoverCardHwnd,
+                NativeMethods.HwndTopmost,
+                x,
+                y,
+                cardWidth,
+                cardHeight,
+                NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
+            NativeMethods.GetWindowRect(_hoverCardHwnd, out actual);
+        }
+
+        if (!dpiChanged) return;
+        var wpf = System.Windows.Media.VisualTreeHelper.GetDpi(_hoverCard);
+        Log.Write(
+            "hover card dpi=" + dpi +
+            " button=" + buttonRect.Left + "," + buttonRect.Top + "," + buttonRect.Width + "," + buttonRect.Height +
+            " window=" + actual.Left + "," + actual.Top + "," + actual.Width + "," + actual.Height +
+            " nativeDpi=" + NativeMethods.GetDpiForWindow(_hoverCardHwnd) +
+            " wpfDpi=" + wpf.PixelsPerInchX + "," + wpf.PixelsPerInchY +
+            " logical=" + _hoverCard.ActualWidth + "," + _hoverCard.ActualHeight);
     }
 
     private void HideHoverCard()
@@ -504,10 +532,6 @@ internal sealed class WidgetController : IDisposable
         if (!_hoverCardShown) return;
         _hoverCard.Hide();
         _hoverCardShown = false;
-        _hoverLastX = int.MinValue;
-        _hoverLastY = int.MinValue;
-        _hoverLastWidth = int.MinValue;
-        _hoverLastHeight = int.MinValue;
     }
 
     private void EnterDormantMode()
@@ -859,12 +883,6 @@ internal sealed class WidgetController : IDisposable
 
     private void UpdateStatusIcons(double? usedPercent, bool error)
     {
-        var tray = CreateRingIcon(32, usedPercent, error);
-        var previousTray = _trayIcon;
-        _trayIcon = tray;
-        _tray.Icon = tray;
-        previousTray.Dispose();
-
         var taskbar = CreateRingIcon(48, usedPercent, error);
         var previousTaskbar = _taskbarIcon;
         _taskbarIcon = taskbar;
@@ -987,6 +1005,7 @@ internal sealed class WidgetController : IDisposable
         _cancellation.Cancel();
         _tray.Visible = false;
         _tray.Dispose();
+        _trayMenu.Dispose();
         _trayIcon.Dispose();
         _taskbarIcon?.Dispose();
         _staticTaskbarIcon.Dispose();

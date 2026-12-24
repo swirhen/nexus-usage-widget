@@ -12,8 +12,8 @@ An unofficial Windows desktop companion that shows the Fireworks Nexus monthly p
 - Detects the composer with Windows UI Automation and follows window moves and resizes.
 - Left-click the circular widget to toggle a detailed card with the usage bar, remaining percentage, reset time, billing period, and fetch time.
 - Right-click the circular widget to refresh immediately.
-- Renders the same live circular graph on both the taskbar app button and the notification-area tray icon.
-- Refreshes usage every 15 seconds and updates the widget, card, taskbar icon, and tray icon together.
+- Renders a live circular graph on the taskbar app button and uses the static app icon in the notification area.
+- Refreshes usage every 15 seconds and updates the widget, detail card, and taskbar icon together. The tray icon stays static.
 - Uses colors sampled from the Nexus dark-mode UI.
 
 ![Detail card](docs/images/detail-card.png)
@@ -31,7 +31,7 @@ Hovering the taskbar button shows the detail card above the icon:
 | Target | Left click | Right click | Middle click |
 | --- | --- | --- | --- |
 | Circular widget | Show or hide the detail card | Refresh usage | — |
-| Tray icon | Show or hide the circular widget | Refresh usage | Exit |
+| Tray icon | Show or hide the circular widget | Open the menu: Show/Hide, Refresh, Exit | — |
 | Taskbar app button | Toggle the circular widget and return focus to Codex | Close hides the widget and tray icon and leaves a static taskbar icon; click it to wake the app | — |
 | Taskbar app button hover | Show the detail card above the icon | — | — |
 
@@ -105,13 +105,14 @@ Windows 11 does not provide a supported way for installers to pin a third-party 
 
 ## Taskbar and tray notes
 
-- The notification-area icon is registered with Windows and updates with the usage percentage.
+- The notification-area icon uses the static app icon and opens a right-click menu with Show/Hide, Refresh, and Exit.
 - On first run the app marks its own Windows 11 notification icon as promoted so it appears on the taskbar instead of staying in the overflow.
 - The taskbar app button belongs to a small host window named **Nexus Usage**.
 - Hovering over the taskbar app button shows the detail card above the icon.
 - Hover detection works on every monitor's taskbar, and the card is positioned on the same monitor as the hovered button.
+- The detail card uses the target monitor's DPI: 546×525 physical pixels at 168 DPI and 390×375 at 120 DPI.
 - The taskbar host uses DWM iconic-thumbnail handling and an empty title to suppress the native hover preview behind the custom detail card.
-- Choosing Close from the taskbar button context menu ends the visible widget and hides the tray icon, then switches the taskbar button to the static app icon. Click the static taskbar icon to wake the widget and tray icon again. To terminate the resident host completely, middle-click the tray icon.
+- Choosing Close from the taskbar button context menu ends the visible widget and hides the tray icon, then switches the taskbar button to the static app icon. Click the static taskbar icon to wake the widget and tray icon again. To terminate the resident host completely, choose Exit from the tray icon's right-click menu.
 - If the taskbar is full of pinned apps, Windows may hide the running-app button. Pin **NexusUsageWidget** to the taskbar or free one pinned slot to keep it visible.
 - If the tray icon is hidden, open the taskbar overflow (`^`) and check for **Nexus Usage**.
 

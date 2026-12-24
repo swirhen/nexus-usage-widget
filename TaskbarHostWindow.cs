@@ -84,7 +84,11 @@ internal sealed class TaskbarHostWindow : Window
         var enabled = 1;
         var iconicResult = NativeMethods.DwmSetWindowAttribute(_handle, 7, ref enabled, sizeof(int));
         var bitmapResult = NativeMethods.DwmSetWindowAttribute(_handle, 10, ref enabled, sizeof(int));
-        Log.Write("dwm iconic attributes: " + iconicResult + ", " + bitmapResult);
+        var disallowPeekResult = NativeMethods.DwmSetWindowAttribute(_handle, 11, ref enabled, sizeof(int));
+        var excludePeekResult = NativeMethods.DwmSetWindowAttribute(_handle, 12, ref enabled, sizeof(int));
+        Log.Write(
+            "dwm preview attributes: " + iconicResult + ", " + bitmapResult + ", " +
+            disallowPeekResult + ", " + excludePeekResult);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
